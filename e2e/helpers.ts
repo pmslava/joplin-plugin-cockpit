@@ -910,7 +910,7 @@ export async function screenshotDialog(
  */
 export async function inlineLinesButtonState(win: Page): Promise<string | null> {
   const frame = await agendaPanel(win);
-  const button = frame.locator('#inlineLines .quick-filter[data-filter="inlineLines"]');
+  const button = frame.locator('#quickFilters .quick-filter[data-filter="inlineLines"]');
   if (!(await button.count())) return null;
   return button.getAttribute('aria-pressed');
 }
@@ -919,7 +919,7 @@ export async function inlineLinesButtonState(win: Page): Promise<string | null> 
 export async function toggleInlineLinesButton(win: Page): Promise<void> {
   const before = await inlineLinesButtonState(win);
   const frame = await agendaPanel(win);
-  await frame.locator('#inlineLines .quick-filter[data-filter="inlineLines"]').click();
+  await frame.locator('#quickFilters .quick-filter[data-filter="inlineLines"]').click();
   await expect.poll(() => inlineLinesButtonState(win), { timeout: 30_000 }).toBe(before === 'true' ? 'false' : 'true');
 }
 

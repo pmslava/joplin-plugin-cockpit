@@ -1061,10 +1061,13 @@ h2.-selected {
  * lines and reads a step dimmer than a row title, so the rows stay the list's skeleton. A line is no row: it never takes
  * the row hover, the selection or the grab cursor. The tags inside are the chips buildThemeCss emits from the colour
  * settings (.cockpit-itag, cssFor in inlineTags.js); the user's custom CSS still wins over all of it. */
+/* Each line is its own item: a marker in the first column (the box, or a dim dot for a line without one), its wrapped rows hanging under its
+ * text rather than under the marker, and a gap between lines larger than the spacing of the rows inside one (the owner: "All 4 different
+ * inline tag lines as one text, without separation"). */
 .inline-lines {
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 4px;
     margin: -3px 0 3px;
     padding: 0 6px 0 calc(6px + var(--cockpit-circle-size) + 7px);
 }
@@ -1138,6 +1141,27 @@ h2.-selected {
     border: solid var(--cockpit-background-color2, #181A1D);
     border-width: 0 1.5px 1.5px 0;
     transform: rotate(45deg);
+}
+
+/* The marker of a line without a box: the box's column and first-line centring, a small dot in the line's own colour, dimmed. */
+.inline-line-dot {
+    position: relative;
+    flex-shrink: 0;
+    width: 12px;
+    height: 12px;
+    margin: calc((1.45em - 12px) / 2) 0 0;
+}
+
+.inline-line-dot::after {
+    content: "";
+    position: absolute;
+    left: 4px;
+    top: 4px;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background-color: currentColor;
+    opacity: 0.6;
 }
 
 .inline-lines-more {
@@ -1720,6 +1744,8 @@ table {
 .cockpit-mobile .inline-line-box { width: 16px; height: 16px; margin-top: calc((1.45em - 16px) / 2); }
 .cockpit-mobile .inline-line-box::before { content: ""; position: absolute; inset: -8px; }
 .cockpit-mobile .inline-line-box:checked::after { left: 4.5px; top: 1px; width: 4px; height: 8px; }
+.cockpit-mobile .inline-line-dot { width: 16px; height: 16px; margin-top: calc((1.45em - 16px) / 2); }
+.cockpit-mobile .inline-line-dot::after { left: 5.5px; top: 5.5px; width: 5px; height: 5px; }
 
 /* The two icon-only create buttons in the profile row sit directly against each other (and the profile
  * dropdown) with only a 4px gap, so the full -7px square overlay would overlap the neighbour and occlude

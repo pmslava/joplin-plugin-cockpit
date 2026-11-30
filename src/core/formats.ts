@@ -308,10 +308,13 @@ export function renderInlineLinesHtml(noteId, lines, options?){
 function renderInlineLineHtml(noteId, line, syntax, mobile, twin){
     var done = line.box === 1
     var title = mobile ? "" : ` title="${escapeHtml(line.text)}"`
+    // Every line starts with a marker in the box's column, so lines under one row read as items, not as one text: the box when the line has one,
+    // otherwise a small dim dot - decoration only, a click on it is a click on the line.
     var box = line.box === 0 || line.box === 1
         ? `
                         <input type="checkbox" class="inline-line-box"${done ? " checked" : ""} onclick="event.stopPropagation()" onchange="onInlineLineChecked('${noteId}', ${line.n}, this.checked, this)">`
-        : ""
+        : `
+                        <span class="inline-line-dot" aria-hidden="true"></span>`
     var text = InlineTagRules.segments(line.text, syntax, line.tags)
         .map(piece => piece.kind ? `<span class="cockpit-itag cockpit-itag--${piece.kind}">${escapeHtml(piece.text)}</span>` : escapeHtml(piece.text))
         .join("")

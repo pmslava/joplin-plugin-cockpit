@@ -371,7 +371,7 @@ test.describe('Inline tag lines in the list (desktop)', () => {
         panel.evaluate(() => {
           // Released, nothing is drawn by the button, so there may be no box to read.
           const box = document.querySelector('.inline-line-box') as HTMLElement | null;
-          const button = document.querySelector('#inlineLines .quick-filter') as HTMLElement;
+          const button = document.querySelector('#quickFilters .quick-filter[data-filter="inlineLines"]') as HTMLElement;
           return {
             border: box ? getComputedStyle(box).borderTopColor : '',
             radius: box ? parseFloat(getComputedStyle(box).borderTopLeftRadius) : 0,
@@ -386,7 +386,7 @@ test.describe('Inline tag lines in the list (desktop)', () => {
       expect(blue, `${theme}: a blue box (${pressed.border})`).toBeGreaterThan(Math.max(red, green));
       expect(pressed.radius, `${theme}: a square, not a circle`).toBeLessThan(pressed.width / 2);
       expect(pressed.pressed).toBe('true');
-      await (await agendaPanel(win)).locator('#inlineLines').screenshot({ path: testInfo.outputPath(`button-pressed-${theme}.png`) });
+      await (await agendaPanel(win)).locator('#quickFilters').screenshot({ path: testInfo.outputPath(`button-pressed-${theme}.png`) });
       await (await agendaPanel(win)).locator('.inline-lines').first().screenshot({ path: testInfo.outputPath(`lines-${theme}.png`) });
       await toggleInlineLinesButton(win);
       // The click leaves the pointer on the button, and hover lifts the glyph to full strength: move it off first.
@@ -395,7 +395,7 @@ test.describe('Inline tag lines in the list (desktop)', () => {
       const released = await look();
       expect(released.shadow, `${theme}: released reads otherwise than pressed`).not.toBe(pressed.shadow);
       expect(Number(released.glyph)).toBeLessThan(1);
-      await (await agendaPanel(win)).locator('#inlineLines').screenshot({ path: testInfo.outputPath(`button-released-${theme}.png`) });
+      await (await agendaPanel(win)).locator('#quickFilters').screenshot({ path: testInfo.outputPath(`button-released-${theme}.png`) });
       await toggleInlineLinesButton(win);
     }
   });
@@ -420,6 +420,17 @@ test.describe('Inline tag lines in the list (desktop)', () => {
         title: 'Weekly meeting', is_todo: 0,
         body: [`- [ ] //${T} @Anna #Project Agenda for Monday`, `- [ ] +CD //${TM} @Slava Book the room`, `- [x] //${Y} @Slava #Project Minutes sent`].join('\n'),
       },
+      // Four lines WITHOUT a box under one note, each long enough to wrap to three rows at his panel's width, a tag in the middle - the owner's
+      // "All 4 different inline tag lines as one text, without separation": each must read as its own item.
+      research: {
+        title: 'Research notes', is_todo: 0,
+        body: [
+          `//${T} Compared the three offers line by line and the second one is still the cheapest once delivery is counted @Slava wants the numbers before Friday so the board can decide in one meeting`,
+          `//${T} The warehouse can take the first pallets on Tuesday morning if the truck arrives before nine #Logistics needs the plate number a day ahead and someone has to sign the paper`,
+          `//${T} Ask the bank whether the guarantee can be split into two parts +AB said it was possible last year but the rules may have changed since the merger of the two branches`,
+          `//${T} Draft the reply to the customer about the late batch and keep it short @Anna will read it first and add the dates for the replacement shipment and the credit note`,
+        ].join('\n'),
+      },
     };
     for (const [key, fixture] of Object.entries(owners)) ids[`shot-${key}`] = (await apiJson('POST', '/notes', { ...fixture, parent_id: folder.id })).id;
     await setJoplinWindowSize(win, 1600, 1000);
@@ -433,9 +444,19 @@ test.describe('Inline tag lines in the list (desktop)', () => {
     await expect
       .poll(async () => (await seededGroups(win))['Today']?.some((row) => row[1] === 'shot-supplier' && row[2].length === 2), { timeout: PANEL_REFRESH_TIMEOUT })
       .toBe(true);
-    await win.mouse.move(1500, 900);
-    await win.waitForTimeout(1500);
-    await win.locator(PANEL_IFRAME).screenshot({ path: path.join(SHOTS_DIR, 'inline-tags-button-pressed.png') });
+    // Each view twice: at this docked width, and at about 430 px - the owner's own panel - so the five buttons are seen at his size.
+    const capture = async (name: string) => {
+      await win.mouse.move(1500, 900);
+      await win.waitForTimeout(1500);
+      await win.locator(PANEL_IFRAME).screenshot({ path: path.join(SHOTS_DIR, `${name}.png`) });
+      await win.locator(PANEL_IFRAME).evaluate((frame: HTMLElement) => { frame.dataset.cockpitShotWidth = frame.style.width; frame.style.width = '430px'; });
+      await win.waitForTimeout(1500);
+      await win.locator(PANEL_IFRAME).screenshot({ path: path.join(SHOTS_DIR, `${name}-430.png`) });
+      await win.locator(PANEL_IFRAME).evaluate((frame: HTMLElement) => { frame.style.width = frame.dataset.cockpitShotWidth || ''; });
+      await win.waitForTimeout(800);
+    };
+    await expect.poll(async () => (await seededGroups(win))['Today']?.some((row) => row[1] === 'shot-research' && row[2].length === 4), { timeout: PANEL_REFRESH_TIMEOUT }).toBe(true);
+    await capture('inline-tags-button-pressed');
 
     await toggleInlineLinesButton(win);
     const panel = await agendaPanel(win);
@@ -446,9 +467,7 @@ test.describe('Inline tag lines in the list (desktop)', () => {
     await search.press('Escape');
     await search.press('Enter');
     await expect.poll(async () => (await seededGroups(win))['Today']?.some((row) => row[1] === 'shot-supplier'), { timeout: 30_000 }).toBe(true);
-    await win.mouse.move(1500, 900);
-    await win.waitForTimeout(1500);
-    await win.locator(PANEL_IFRAME).screenshot({ path: path.join(SHOTS_DIR, 'inline-tags-at-slava.png') });
+    await capture('inline-tags-at-slava');
     await search.click();
     await search.press('Control+a');
     await search.press('Delete');

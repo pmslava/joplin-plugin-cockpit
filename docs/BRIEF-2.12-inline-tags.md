@@ -130,14 +130,12 @@ Harness: placement tables (a to-do due the same day hosts the line; another day 
 
 ## 8. The header button
 
-One toggle in `#filterRow` between the quick-filter group and the sync button, in its own pill, NOT inside `#quickFilters` (a harness pin holds that group at exactly four buttons), drawn only while `inlineTags` is on:
+One toggle, the FIFTH button inside `<div id="quickFilters">`, after the four, drawn only while `inlineTags` is on; with the setting off the group is its four buttons, byte for byte as in 2.11.1. The first build drew it in a pill of its own beside the group; the owner, trying it: "Better to combine these buttons in one row, like it done with first 4 buttons. And the same size for all 5 buttons." So it is the group's own `.quick-filter` markup - the same width, height, glyph size, hairline, pressed and released look, hover and focus - while its state stays its own (not a `QUICK_FILTERS` entry, which the checkbox logic iterates):
 
 ```html
-<div id="inlineLines" class="quick-filters" role="group" aria-label="Inline tags">
-    <button type="button" class="quick-filter" data-filter="inlineLines" aria-pressed="true|false"
-        aria-label="Dated inline tag lines" title="Dated inline tag lines: shown&#10;Click to hide them"
-        onclick="onInlineLinesToggled()">${icons["inlineTag"]}</button>
-</div>
+<button type="button" class="quick-filter" data-filter="inlineLines" aria-pressed="true|false"
+    aria-label="Dated inline tag lines" title="Dated inline tag lines: shown&#10;Click to hide them"
+    onclick="onInlineLinesToggled()">${icons["inlineTag"]}</button>
 ```
 
 The icon is a hash sign, one path, 2-unit strokes. The press posts `['inlineLinesToggled']`; the host flips the session value, zeroes the scroll and runs `refreshPanelFastThenFill()`. The value is header state exactly as a quick filter is: applied from `showInlineLines` by `applyProfileHeaderState`, in `headerBaseline`, compared by `headerDiffersFromProfile` (only while the setting is on), written by "Save view into", seeded by `profileSeedFromCurrentView`, carried in `panelViewState`.

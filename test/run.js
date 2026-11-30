@@ -7073,7 +7073,7 @@ async function main() {
         assert.strictEqual(isPlaceholder(on), 'Search... tag: notebook: title: @ + # from: to: box: — any:1 = OR', 'on: the placeholder names the terms')
         // The List round (2.12) adds two more, both named by the switch: the header button "Dated inline tag lines" in its own pill after the quick
         // filters (released, so nothing is drawn by it), and the chips' stylesheet with the box colour in the theme block.
-        const button = /\n {8}<div id="inlineLines" class="quick-filters" role="group" aria-label="Inline tags">[\s\S]*?<\/button>\n {8}<\/div>\n {4}/
+        const button = /\n {16}<button type="button" class="quick-filter" data-filter="inlineLines"[\s\S]*?<\/button>/
         assert.ok(button.test(isHtml(on)) && /data-filter="inlineLines" aria-pressed="false"/.test(isHtml(on)), 'on: the button, released')
         const themeAdds = /;--cockpit-inline-box-color:var\(--cockpit-url-color, #2D6BDC\)\}\.cockpit-itag\{[^<]*/
         assert.ok(themeAdds.test(isHtml(on)) && !themeAdds.test(quietOff) && !button.test(quietOff), 'on: the chips\' stylesheet; off: neither')
@@ -11357,7 +11357,7 @@ async function main() {
 
     await test('inline tag lines (off): with the setting off a profile with the button stored pressed draws the ordinary list - no button, no line, no carrier', async () => {
         const off = await ilRun({ showInlineLines: true }, { inlineTags: false })
-        assert.ok(!isHtml(off).includes('inline-line') && !isHtml(off).includes('-carrier') && !isHtml(off).includes('id="inlineLines"'), 'nothing of it')
+        assert.ok(!isHtml(off).includes('inline-line') && !isHtml(off).includes('-carrier') && !isHtml(off).includes('data-filter="inlineLines"'), 'nothing of it')
         await off.panelMessageHandler(['inlineLinesToggled'])
         assert.ok(!isHtml(off).includes('inline-line'), 'a stale press changes nothing')
         assert.strictEqual(pickerShowsIl(off), 'Lab', 'and marks nothing')
@@ -11460,6 +11460,26 @@ async function main() {
         }
     })
 
+    await test('inline tag lines (markup): a line without a box starts with a dim dot in the box\'s column, a line with one with its box and no dot', async () => {
+        const state = await ilRun({ showInlineLines: true })
+        if (!ilStable()) return
+        const lines = [...ilList(state).matchAll(/<div class="inline-line[^"]*" data-line="(\d+)"[^>]*>([\s\S]*?)<span class="inline-line-text">/g)]
+        assert.ok(lines.length >= 4, 'precondition: lines drawn')
+        for (const line of lines){
+            const hasBox = line[2].includes('class="inline-line-box"')
+            const dot = line[2].includes('<span class="inline-line-dot" aria-hidden="true"></span>')
+            assert.ok(hasBox !== dot, `line ${line[1]}: exactly one marker`)
+            assert.ok(!/inline-line-dot"[^>]*on[a-z]+=/.test(line[2]), 'the dot has no handler')
+        }
+        const meetingBoxless = await ilRun({ showInlineLines: true }, null, null, [isItem(65, 'Notes only', 0, [`//${ilToday} @a first plain line`, `//${ilToday} @a second plain line`].join('\n'))])
+        if (!ilStable()) return
+        assert.strictEqual((ilList(meetingBoxless).match(/<span class="inline-line-dot" aria-hidden="true"><\/span>/g) || []).length, 2, 'two lines without a box, two dots')
+        assert.ok(!ilList(meetingBoxless).includes('class="inline-line-box"'), 'and no box')
+        const css = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'panel', 'panel.css'), 'utf8')
+        assert.ok(/\.inline-lines \{[^}]*gap: 4px;/.test(css), 'a gap between lines')
+        assert.ok(/\.inline-line-dot \{[^}]*width: 12px;[^}]*margin: calc\(\(1\.45em - 12px\) \/ 2\) 0 0;/.test(css) && /\.cockpit-mobile \.inline-line-dot \{ width: 16px;/.test(css), 'the dot in the box\'s column, on desktop and mobile')
+    })
+
     await test('inline tag lines (caps): fifty lines under a row and "…and N more", 1,500 in a render and one footer that says so; lines are no rows to the draw budget', async () => {
         const many = (n, count) => isItem(n, `Many ${n}`, 0, Array.from({ length: count }, (_, k) => `- [ ] //${ilToday} @cap line ${k}`).join('\n'), { user_updated_time: 5000 + n })
         const one = await ilRun({ showInlineLines: true }, null, null, [many(31, 60)])
@@ -11495,25 +11515,44 @@ async function main() {
     })
 
     // -- the header button and its profile chain ----------------------------------------------------------------------------------------------
+    // The quick-filter group as drawn, every button in order: its data-filter, aria-pressed, aria-label, title, what it posts, its icon.
+    const ilGroup = (state) => {
+        const html = isHtml(state)
+        const at = html.indexOf('<div id="quickFilters" class="quick-filters" role="group" aria-label="Quick filters">')
+        if (at < 0) return null
+        const group = html.slice(at, html.indexOf('</div>', at) + '</div>'.length)
+        const buttons = [...group.matchAll(/<button type="button" class="quick-filter" data-filter="([^"]*)" aria-pressed="(true|false)"\s+aria-label="([^"]*)" title="([^"]*)"\s+onclick="([^"]*)">(<svg[\s\S]*?<\/svg>)<\/button>/g)]
+            .map(match => ({ name: match[1], pressed: match[2], label: match[3], title: match[4], onclick: match[5], svg: match[6] }))
+        return { markup: group, buttons: buttons, count: (group.match(/<button /g) || []).length }
+    }
     const ilButton = (state) => {
-        const match = /<div id="inlineLines" class="quick-filters" role="group" aria-label="Inline tags">\s*<button type="button" class="quick-filter" data-filter="inlineLines" aria-pressed="(true|false)"\s+aria-label="Dated inline tag lines" title="([^"]*)"\s+onclick="onInlineLinesToggled\(\)"><svg[\s\S]*?<\/svg><\/button>\s*<\/div>/.exec(isHtml(state))
-        return match ? { pressed: match[1], title: match[2] } : null
+        const group = ilGroup(state)
+        const button = group ? group.buttons.find(each => each.name === 'inlineLines') : null
+        return button ? { pressed: button.pressed, title: button.title } : null
     }
     const ilStored = (state, id) => JSON.parse(state.settings.profileData).profiles.find(profile => profile.id === id)
 
-    await test('inline tag lines (header): the button stands after the quick-filter group in a pill of its own, only while the setting is on; the group keeps its four', async () => {
+    await test('inline tag lines (header): the button is the fifth of the quick-filter group, only while the setting is on - off, the group is its four, byte for byte', async () => {
+        // The owner, on the build that drew it in a pill of its own: "Better to combine these buttons in one row, like it done with first 4
+        // buttons. And the same size for all 5 buttons."
         const off = await ilRun(null, { inlineTags: false })
         assert.strictEqual(ilButton(off), null, 'off: no button')
-        assert.ok(!isHtml(off).includes('inlineLines'), 'and no trace of it')
+        assert.ok(!isHtml(off).includes('inlineLines') && !isHtml(off).includes('onInlineLinesToggled'), 'and no trace of it')
+        const offGroup = ilGroup(off)
+        assert.deepStrictEqual([offGroup.count, offGroup.buttons.map(each => each.name)], [4, ['completedTodos', 'openCheckboxes', 'doneCheckboxes', 'noCheckboxes']], 'off: the four')
         const on = await ilRun()
-        assert.deepStrictEqual(ilButton(on), { pressed: 'false', title: 'Dated inline tag lines: hidden&#10;Click to show them' }, 'on: released, with its tooltip')
-        const html = isHtml(on)
-        const group = html.slice(html.indexOf('<div id="quickFilters"'), html.indexOf('</div>', html.indexOf('<div id="quickFilters"')))
-        assert.strictEqual((group.match(/class="quick-filter"/g) || []).length, 4, 'the quick-filter group still holds four')
-        assert.ok(html.indexOf('<div id="quickFilters"') < html.indexOf('<div id="inlineLines"') && html.indexOf('<div id="inlineLines"') < html.indexOf('icon-button -sync'), 'between the group and the sync button')
+        const onGroup = ilGroup(on)
+        assert.deepStrictEqual([onGroup.count, onGroup.buttons.map(each => each.name)], [5, ['completedTodos', 'openCheckboxes', 'doneCheckboxes', 'noCheckboxes', 'inlineLines']], 'on: five, the hash last')
+        assert.strictEqual(new Set(onGroup.buttons.map(each => each.svg)).size, 5, 'five different icons')
+        assert.ok(onGroup.buttons.every(each => each.svg.startsWith('<svg class="icon"')), 'each the same inline icon element, so the same glyph size')
+        const fifth = onGroup.buttons[4]
+        assert.deepStrictEqual([fifth.pressed, fifth.label, fifth.title, fifth.onclick], ['false', 'Dated inline tag lines', 'Dated inline tag lines: hidden&#10;Click to show them', 'onInlineLinesToggled()'], 'its own label, tooltip and press')
+        assert.strictEqual(onGroup.markup.replace(/\n {16}<button type="button" class="quick-filter" data-filter="inlineLines"[\s\S]*?<\/button>/, ''), offGroup.markup, 'the four are byte for byte the group the setting off draws')
+        assert.ok(!isHtml(on).includes('id="inlineLines"'), 'no pill of its own any more')
         await ilPress(on)
         assert.deepStrictEqual(ilButton(on), { pressed: 'true', title: 'Dated inline tag lines: shown&#10;Click to hide them' }, 'pressed')
-        const icon = /<div id="inlineLines"[\s\S]*?<path d="([^"]*)"\/>/.exec(isHtml(on))[1]
+        assert.deepStrictEqual(ilGroup(on).buttons.slice(0, 4).map(each => each.pressed), ['true', 'true', 'true', 'true'], 'the four untouched by it')
+        const icon = /<path d="([^"]*)"\/>/.exec(ilGroup(on).buttons[4].svg)[1]
         assert.strictEqual((icon.match(/M/g) || []).length, 4, 'a hash sign: four bars in one path')
     })
 

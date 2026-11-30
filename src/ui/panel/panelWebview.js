@@ -2482,7 +2482,7 @@ async function onQuickFilterClicked(filterName){
 }
 
 /** onInlineLinesToggled (2.12) *********************************************************************************************************************
- * The header button "Dated inline tag lines" (getInlineLinesButtonHTML in panel.ts), pressed: a change of view like a quick filter's, so the list  *
+ * The header button "Dated inline tag lines" (getInlineLinesButtonHTML in panel.ts, the fifth of the quick-filter group), pressed: a change of view like a quick filter's, so the list  *
  * starts at the top and the plugin draws the new pressed state.                                                                                    *
  ***************************************************************************************************************************************************/
 async function onInlineLinesToggled(){

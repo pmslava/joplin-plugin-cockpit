@@ -2279,7 +2279,7 @@ async function getControlsHTML(currentProfileID){
         </section>
         <section id="filterRow">
             ${getNotebookDropdownHTML(notebooks)}
-            ${getQuickFiltersHTML()}${getInlineLinesButtonHTML()}
+            ${getQuickFiltersHTML()}
             ${syncButton}
         </section>
         <section id="searchRow">
@@ -2391,7 +2391,7 @@ function getQuickFiltersHTML(){
                 <button type="button" class="quick-filter" data-filter="${filter.name}" aria-pressed="${pressed ? "true" : "false"}"
                     aria-label="${filter.label}" title="${title}"
                     onclick="onQuickFilterClicked('${filter.name}')">${icons[filter.icon]}</button>`
-    }).join("")
+    }).join("") + getInlineLinesButtonHTML()
     return `
         <div id="quickFilters" class="quick-filters" role="group" aria-label="Quick filters">${buttons}
         </div>
@@ -2399,21 +2399,20 @@ function getQuickFiltersHTML(){
 }
 
 /** getInlineLinesButtonHTML (2.12, brief section 8) ***********************************************************************************************
- * The header button "Dated inline tag lines", in a pill of its own right after the quick-filter group (the group stays exactly its four buttons)   *
- * and drawn by the same rules (.quick-filters / .quick-filter: aria-pressed, the two-line tooltip). Only while the Inline tags setting is on; ""    *
- * otherwise, so the header of a panel without the feature is byte for byte what it was. A press posts inlineLinesToggled (onInlineLinesToggled).   *
+ * The header button "Dated inline tag lines": the FIFTH button of the quick-filter group, after the four, in their very markup - the same class, *
+ * so the same width, glyph, hairline, pressed and released look, hover and focus. The owner, on the first build that drew it in a pill of its own: *
+ * "Better to combine these buttons in one row, like it done with first 4 buttons. And the same size for all 5 buttons." Its state is its own      *
+ * (inlineLinesShown), not a QUICK_FILTERS entry, which the checkbox logic iterates; a press posts inlineLinesToggled (onInlineLinesToggled). Only  *
+ * while the Inline tags setting is on; "" otherwise, so the group of a panel without the feature is byte for byte the four buttons it was.         *
  ***************************************************************************************************************************************************/
 function getInlineLinesButtonHTML(){
     if (!isInlineTagsEnabled()) return ""
     var pressed = inlineLinesShown
     var title = `Dated inline tag lines: ${pressed ? "shown" : "hidden"}&#10;Click to ${pressed ? "hide" : "show"} them`
     return `
-        <div id="inlineLines" class="quick-filters" role="group" aria-label="Inline tags">
                 <button type="button" class="quick-filter" data-filter="inlineLines" aria-pressed="${pressed ? "true" : "false"}"
                     aria-label="Dated inline tag lines" title="${title}"
-                    onclick="onInlineLinesToggled()">${icons["inlineTag"]}</button>
-        </div>
-    `
+                    onclick="onInlineLinesToggled()">${icons["inlineTag"]}</button>`
 }
 
 /** dropdownHTML ************************************************************************************************************************************
