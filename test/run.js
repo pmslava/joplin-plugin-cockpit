@@ -11055,7 +11055,7 @@ async function main() {
             tags: ['+ab', '//2026-11-30', '@atendee', '#project'], labels: ['+AB', '//2026-11-30', '@Atendee', '#Project'],
             dates: ['2026-11-30'], box: 0,
         }], 'four tags lowercased with their prefix, their spellings beside them, the date, the open box, and the text without marker and box')
-        assert.deepStrictEqual([itSyntax.problems, itSyntax.key], [[], JSON.stringify([InlineTags.DEFAULT_TAG_REGEX, InlineTags.DEFAULT_EXCLUDE_REGEX])],
+        assert.deepStrictEqual([itSyntax.problems, itSyntax.key], [[], JSON.stringify([InlineTags.RULES_REVISION, InlineTags.DEFAULT_TAG_REGEX, InlineTags.DEFAULT_EXCLUDE_REGEX])],
             'the defaults compile without a problem, and the key names the two effective patterns')
         assert.deepStrictEqual(['#a', '@a', '+a', '//a', '!a', ''].map(InlineTags.kindOf), ['hash', 'at', 'plus', 'slash', 'other', 'other'], 'kindOf by the first character')
         assert.deepStrictEqual(itLines('first line\n\n  - [x] done @Me //2026-02-29 //2028-02-29 //2026-13-01 //2026/11/30').map(line => [line.n, line.box, line.dates]),
@@ -11173,12 +11173,12 @@ async function main() {
     await test('inline tags (compile): a broken or unsafe pattern falls back with problems set, and a pattern that can match nothing does not hang', () => {
         const broken = InlineTags.compile({ tagRegex: '([#', excludeRegex: '(' })
         assert.deepStrictEqual(broken.problems, [{ setting: 'tagRegex', reason: 'invalid' }, { setting: 'excludeRegex', reason: 'invalid' }])
-        assert.strictEqual(broken.key, JSON.stringify([InlineTags.DEFAULT_TAG_REGEX, '']), 'the default tag pattern and no exclusion')
+        assert.strictEqual(broken.key, JSON.stringify([InlineTags.RULES_REVISION, InlineTags.DEFAULT_TAG_REGEX, '']), 'the default tag pattern and no exclusion')
         assert.deepStrictEqual(itTags('#123 @x', broken), [['#123', '@x']], 'and it reads tags by them')
         const unsafe = InlineTags.compile({ tagRegex: '(a+)+', excludeRegex: '(.*)*' })
         assert.deepStrictEqual(unsafe.problems, [{ setting: 'tagRegex', reason: 'unsafe' }, { setting: 'excludeRegex', reason: 'unsafe' }])
         const empty = InlineTags.compile({ tagRegex: '  ', excludeRegex: '' })
-        assert.deepStrictEqual([empty.problems, empty.key], [[], JSON.stringify([InlineTags.DEFAULT_TAG_REGEX, ''])], 'empty: the default, and no exclusion, quietly')
+        assert.deepStrictEqual([empty.problems, empty.key], [[], JSON.stringify([InlineTags.RULES_REVISION, InlineTags.DEFAULT_TAG_REGEX, ''])], 'empty: the default, and no exclusion, quietly')
         const custom = InlineTags.compile({ tagRegex: '(?<=^|\\s)![a-z]+', excludeRegex: '' })
         assert.deepStrictEqual([custom.problems, itTags('do !todo #no', custom)], [[], [['!todo']]], 'a pattern of the user\'s own')
         assert.notStrictEqual(custom.key, itSyntax.key, 'and its own key')
@@ -11196,6 +11196,111 @@ async function main() {
         itLines('#a #b')
         assert.strictEqual(itSyntax.tag.lastIndex, 0, 'the shared g pattern is left at lastIndex 0')
         assert.deepStrictEqual(itTags('#a #b'), itTags('#a #b'), 'so a second parse reads the same')
+    })
+
+    // THE 2.12 REVIEW: a user pattern could hang the scan (Tag Navigator's isRegexSafe let these through, and parseBody took 1.5 s on seven words,
+    // seven times more per word), and the skip rules ignored the container a fence sits in. Three layers against the first: a static rule, a timed
+    // probe at compile, and a cap on how much of a line is scanned.
+    const itHostile = [String.raw`(\w+\s?)*!`, '(a+){2,}b', String.raw`(?:\w+\s?)*#`, String.raw`(#\w+){1,}x`]
+
+    await test('inline tags (unsafe): the four hostile patterns of the review are refused by their text, for both settings, and fall back at once', () => {
+        for (const pattern of itHostile){
+            assert.strictEqual(InlineTags.isRegexSafe(pattern), false, `${pattern}: refused by the static rule`)
+            const started = Date.now()
+            const syntax = InlineTags.compile({ tagRegex: pattern, excludeRegex: pattern })
+            assert.deepStrictEqual(syntax.problems, [{ setting: 'tagRegex', reason: 'unsafe' }, { setting: 'excludeRegex', reason: 'unsafe' }], pattern)
+            assert.strictEqual(syntax.key, JSON.stringify([InlineTags.RULES_REVISION, InlineTags.DEFAULT_TAG_REGEX, '']), `${pattern}: the defaults instead`)
+            assert.deepStrictEqual(itTags('word word word word word word word #x', syntax), [['#x']], `${pattern}: and the scan reads by them`)
+            assert.ok(Date.now() - started < 500, `${pattern}: quickly`)
+        }
+        for (const pattern of [InlineTags.DEFAULT_TAG_REGEX, InlineTags.DEFAULT_EXCLUDE_REGEX, String.raw`(?<=^|\s)![a-z]+`, '(ab)+c', '(?:x|y){2}', String.raw`#(\d+|[0-9a-f]{6})$`]){
+            assert.ok(InlineTags.isRegexSafe(pattern), `${pattern}: still accepted`)
+        }
+        const owners = InlineTags.compile({ tagRegex: InlineTags.DEFAULT_TAG_REGEX, excludeRegex: InlineTags.DEFAULT_EXCLUDE_REGEX })
+        assert.deepStrictEqual([owners.problems, owners.key], [[], itSyntax.key], 'the owner\'s own patterns, typed in, are his defaults')
+    })
+
+    await test('inline tags (unsafe): the timed probe refuses a pattern the text rules miss, with the real clock, and leaves a sane one alone', () => {
+        // ((a+))+b slips past every static rule (the inner group hides the repeated quantifier) and is exponential on a run of letters.
+        assert.ok(InlineTags.isRegexSafe('((a+))+b'), 'the static rules let it through')
+        let started = Date.now()
+        const runaway = InlineTags.compile({ tagRegex: '((a+))+b', excludeRegex: '((a+))+$' })
+        assert.deepStrictEqual(runaway.problems, [{ setting: 'tagRegex', reason: 'unsafe' }, { setting: 'excludeRegex', reason: 'unsafe' }], 'the probe refused both')
+        assert.strictEqual(runaway.key, JSON.stringify([InlineTags.RULES_REVISION, InlineTags.DEFAULT_TAG_REGEX, '']))
+        assert.ok(Date.now() - started < 3000, 'within a bounded time')
+        started = Date.now()
+        const sane = InlineTags.compile({ tagRegex: String.raw`(?<=^|\s)![a-z]+`, excludeRegex: String.raw`!(\d+)$` })
+        assert.deepStrictEqual(sane.problems, [], 'a sane pattern passes the probe')
+        assert.ok(Date.now() - started < 200, 'in a few milliseconds')
+        started = Date.now()
+        InlineTags.compile({})
+        assert.ok(Date.now() - started < 20, 'the defaults are not probed at all')
+    })
+
+    await test('inline tags (unsafe): the probe with a fake clock - every step slow refuses, a single slow step is looked at twice, a quick clock passes', () => {
+        const clock = (stepMs) => { let time = 0; let calls = 0; return { now: () => { calls++; return (time += stepMs) }, calls: () => calls } }
+        const custom = { tagRegex: String.raw`(?<=^|\s)![a-z]+`, excludeRegex: String.raw`!(\d+)$` }
+        const slow = clock(150)
+        assert.deepStrictEqual(InlineTags.compile(custom, { now: slow.now }).problems,
+            [{ setting: 'tagRegex', reason: 'unsafe' }, { setting: 'excludeRegex', reason: 'unsafe' }], 'every step slow: refused, both')
+        assert.strictEqual(slow.calls(), 4, 'at the first step, which is four budgets slow and needs no second look')
+        const quick = clock(1)
+        assert.deepStrictEqual(InlineTags.compile(custom, { now: quick.now }).problems, [], 'a quick clock: accepted')
+        assert.ok(quick.calls() > 100, 'after the whole probe')
+        // A clock that stalls once (a pause of the machine, 40 ms on one step) does not refuse: the step is run again and is quick.
+        let time = 0
+        let ticks = 0
+        const stall = () => { ticks++; time += ticks === 2 ? 40 : 1; return time }
+        assert.deepStrictEqual(InlineTags.compile(custom, { now: stall }).problems, [], 'one stalled step: looked at again, and accepted')
+        // ...while a step that is slow twice running is refused (40 ms, just over the 25 ms budget, then 40 ms again).
+        time = 0
+        ticks = 0
+        const twice = () => { ticks++; time += ticks === 2 || ticks === 4 ? 40 : 1; return time }
+        assert.deepStrictEqual(InlineTags.compile({ tagRegex: custom.tagRegex, excludeRegex: '' }, { now: twice }).problems, [{ setting: 'tagRegex', reason: 'unsafe' }],
+            'slow twice: refused')
+        let asked = 0
+        InlineTags.compile({}, { now: () => { asked++; return 0 } })
+        assert.strictEqual(asked, 0, 'the defaults never ask the clock')
+    })
+
+    await test('inline tags (unsafe): a line is scanned up to SCAN_LIMIT characters - tags beyond, or cut by the edge, are not found', () => {
+        assert.strictEqual(InlineTags.SCAN_LIMIT, 5000)
+        const filler = 'x '.repeat(2600)
+        assert.deepStrictEqual(itTags('#near ' + filler + '#far'), [['#near']], 'a tag past the limit is not found')
+        const edge = 'y'.repeat(4996) + ' #abcdef'
+        assert.deepStrictEqual(itTags(edge + ' more'), [], 'one that the limit cuts is not stored half')
+        assert.deepStrictEqual(itTags('y'.repeat(4990) + ' #ab ' + 'z'.repeat(100)), [['#ab']], 'one that ends inside the limit is')
+        const pieces = InlineTags.segments('#near ' + filler + '#far', itSyntax)
+        assert.deepStrictEqual(pieces.filter(piece => piece.kind).map(piece => piece.text), ['#near'], 'segments reads the same part')
+        assert.strictEqual(pieces.map(piece => piece.text).join(''), '#near ' + filler + '#far', 'and still covers the whole text')
+        // A code span that closes past the limit still hides a tag inside it before the limit.
+        assert.deepStrictEqual(itTags('`' + ' #in'.repeat(10) + 'z'.repeat(5000) + '` #out'), [], 'the mask is read on the whole line')
+    })
+
+    await test('inline tags (fences): a fence inside a quote, ended by its quote; a fence-shaped line in indented code; a fence left open in a list item', () => {
+        const at = body => itLines(body).map(line => [line.n, line.tags.join(' ')])
+        assert.deepStrictEqual(at('> ```\n> #incode\n> ```\n#out'), [[3, '#out']], 'a quoted fence is a fence')
+        assert.deepStrictEqual(at('> ```\n> #incode\nplain #after'), [[2, '#after']], 'and ends where its quote ends')
+        assert.deepStrictEqual(at('>> ~~~\n>> #in\n>> ~~~\n> #quoted'), [[3, '#quoted']], 'a nested quote, a tilde fence')
+        assert.deepStrictEqual(at('```\n> ```\n#in\n```\n#out'), [[4, '#out']], 'a quoted fence line inside an unquoted fence is content')
+        assert.deepStrictEqual(at('> ```\n> #in\n> > ```\n> #still\n> ```\n#out'), [[5, '#out']], 'only a closing line at the fence\'s own depth closes it')
+        assert.deepStrictEqual(at('p\n\n    ```\n\n- [ ] #a\n#b'), [[4, '#a'], [5, '#b']], 'a fence-shaped line that is indented code opens nothing')
+        assert.deepStrictEqual(at('p\n\n    code\n    ```\n\n#after'), [[5, '#after']], 'nor inside indented code')
+        assert.deepStrictEqual(at('- item\n\n    ```\n    #in\n    ```\n#out'), [[5, '#out']], 'under an open list it is a fence again')
+        assert.deepStrictEqual(at('- item #a\n  ```\n  #in\n- next #x'), [[0, '#a']], 'a fence left open in a list item runs to the end of the note, as Markdown has it')
+    })
+
+    await test('inline tags (revision): the parsing rules\' revision is part of every key, so a saved index of older rules is refused; locate\'s reach is the note', () => {
+        assert.strictEqual(InlineTags.RULES_REVISION, 2, 'raised for the review round')
+        assert.strictEqual(JSON.parse(itSyntax.key)[0], InlineTags.RULES_REVISION, 'the key leads with it')
+        assert.notStrictEqual(itSyntax.key, JSON.stringify([InlineTags.DEFAULT_TAG_REGEX, InlineTags.DEFAULT_EXCLUDE_REGEX]), 'a key of the foundation\'s rules no longer matches')
+        const lines = ['a', 'task #a', 'b']
+        let started = Date.now()
+        assert.strictEqual(InlineTags.locate(lines, 1e9, 'task #a'), 1, 'a stored line far past the end: the nearest copy, from the end')
+        assert.strictEqual(InlineTags.locate(lines, -1e9, 'task #a'), 1, 'and from before the start')
+        assert.strictEqual(InlineTags.locate(lines, 1e9, 'gone'), -1)
+        assert.ok(Date.now() - started < 50, 'without walking a billion distances')
+        assert.strictEqual(InlineTags.locate(['task #a', 'x', 'task #a'], 1e9, 'task #a'), 2, 'nearest to the end first')
     })
 
     await test('inline tags (segments): the drawn line marks exactly the tags parseBody kept for it, by kind, and the pieces are the text', () => {
@@ -11455,7 +11560,7 @@ async function main() {
         const state = await itRun({ initialSettings: { inlineTags: true, inlineTagExcludeRegex: '' } })
         const index = global.CockpitInlineTagIndex
         assert.deepStrictEqual([index.isInlineTagsEnabled(), index.inlineSyntax().key, index.inlineIndexPending()],
-            [true, JSON.stringify([InlineTags.DEFAULT_TAG_REGEX, '']), 0], 'on, with the stored patterns compiled')
+            [true, JSON.stringify([InlineTags.RULES_REVISION, InlineTags.DEFAULT_TAG_REGEX, '']), 0], 'on, with the stored patterns compiled')
         index.offerBody(itNoteId, 5, '- [ ] @x #123 task')
         assert.deepStrictEqual(index.inlineIndex().linesOf(itNoteId).map(line => [line.tags, line.box]), [[['@x', '#123'], 0]], 'parsed by the stored syntax')
         assert.strictEqual(index.inlineIndexGeneration(), 1)

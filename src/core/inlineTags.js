@@ -17,7 +17,7 @@
  * THE SHAPES THE OTHER MODULES READ                                                                                                                *
  *   syntax  { tag, exclude, key, problems }  - tag: a RegExp with the g flag (lastIndex is reset around every use here; a caller that runs         *
  *                                              it itself must do the same); exclude: a RegExp without flags, or null; key: the canonical           *
- *                                              string of the two effective sources (JSON of [tagSource, excludeSource]); problems:                 *
+ *                                              string of the two effective sources (JSON of [RULES_REVISION, tagSource, excludeSource]); problems: *
  *                                              [{ setting, reason }], setting 'tagRegex' | 'excludeRegex', reason 'unsafe' | 'invalid' |           *
  *                                              'unsupported'; empty when all is well.                                                              *
  *   line    { n, text, tags, labels, dates, box }                                                                                                  *
@@ -39,10 +39,13 @@
  * API                                                                                                                                              *
  *   DEFAULT_TAG_REGEX, DEFAULT_EXCLUDE_REGEX  - the owner's two patterns (strings).                                                                *
  *   DEFAULT_COLOURS                           - { hash, at, plus, slash }, each { background, text }: the owner's colours.                         *
+ *   RULES_REVISION                            - the parsing rules' revision, part of every syntax key (raise it when parseBody changes).           *
+ *   SCAN_LIMIT                                - the characters of one line the tag pattern is run over (5,000); tags beyond are not found.         *
  *   isRegexSafe(pattern)                      - Tag Navigator's ReDoS heuristic: false for a pattern shaped like catastrophic backtracking.        *
- *   compile({ tagRegex, excludeRegex })       - the syntax above. Absent (undefined/null) means the default for both; an empty tag pattern         *
- *                                               means the default, an empty exclude pattern means no exclusion. Unsafe or broken falls back and    *
- *                                               says so.                                                                                           *
+ *   compile({ tagRegex, excludeRegex }, probe?) - the syntax above. Absent (undefined/null) means the default for both; an empty tag               *
+ *                                               pattern means the default, an empty exclude pattern means no exclusion. Unsafe (by the text of     *
+ *                                               the pattern, or by a timed probe on hostile text with the clock probe.now, Date.now by default)    *
+ *                                               or broken falls back and says so.                                                                  *
  *   kindOf(tag)                               - 'hash' | 'at' | 'plus' | 'slash' | 'other' by the first character.                                 *
  *   parseBody(body, syntax)                   - the tagged lines of a body, in line order.                                                         *
  *   segments(text, syntax, tags?)             - [{ text, kind }] covering `text` exactly; kind null for plain text, else the tag's kind. `tags`    *
@@ -87,12 +90,30 @@
     var COLOUR_KINDS = ['hash', 'at', 'plus', 'slash']
     /** The longest text a stored line keeps. A line is a list entry, not a paragraph; the cut also bounds what a saved index holds per line. */
     var TEXT_LIMIT = 400
+    /** RULES_REVISION: the revision of the parsing rules, folded into compile()'s key. RAISE IT whenever parseBody could give different lines for
+     * the same body (a skip rule, the line shape, the text cut, the scan limit): the key is what empties the index and what refuses a saved index
+     * file, and a local test build keeps the plugin version, so without this a file written under the old rules would be trusted. 2: 2.12's
+     * review round (quoted and indented fences, the scan limit, the pattern probe). */
+    var RULES_REVISION = 2
+    /** SCAN_LIMIT: how much of one line the tag pattern is run over. A pattern that is merely polynomial (the probe below lets those through when
+     * they stay quick) costs what the line's length to that power costs, so a pasted line of minified code could still hold the host for seconds;
+     * past this many characters no tag is looked for. The editor and viewer scripts apply the same cap. */
+    var SCAN_LIMIT = 5000
+    /** The pattern probe (compile): a step of the probe slower than this refuses the pattern. */
+    var PROBE_BUDGET_MS = 25
+    /** ...and the longest text it tries, in characters: past the length a real tag ever has, short of what makes a sane quadratic pattern slow. */
+    var PROBE_MAX_CHARS = 2000
+    /** The hostile text families: a unit repeated, then a character that makes the match fail and so forces every way back to be tried. */
+    var PROBE_UNITS = ['a', 'word ', '#ab ', '1']
+    var PROBE_TAILS = ['!', '\u0001']
 
     /** isRegexSafe *********************************************************************************************************************************
      * Ported from Inline Tag Navigator, Copyright (c) 2024 Alon Diament, MIT License (src/utils.ts, isRegexSafe). A user's pattern runs over every *
      * line of every note, so one shaped for catastrophic backtracking would freeze the plugin host on a long line. This is Tag Navigator's         *
-     * heuristic, unchanged: it refuses nested quantifiers, a quantified alternation, deep nesting, very long patterns, (.*)* and stacked           *
-     * quantifiers. It is a heuristic, not a proof; a pattern it lets through still runs per line, never over a whole body.                         *
+     * heuristic, plus one rule of Cockpit's own (the last below): it refuses nested quantifiers, a quantified alternation, deep nesting, very long *
+     * patterns, (.*)* and stacked quantifiers, and any group holding a quantifier that is itself repeated by *, + or {n,} - (\w+\s?)*! and         *
+     * (a+){2,}b passed Tag Navigator's list and took seconds on seven words. It is a heuristic, not a proof: compile() also times the pattern on   *
+     * hostile text (patternRunsAway), and the scan reads at most SCAN_LIMIT characters of a line.                                                  *
      ***********************************************************************************************************************************************/
     function isRegexSafe(pattern){
         var dangerousPatterns = [
@@ -108,6 +129,8 @@
             /\(\.\*\)[+*]/,
             // Multiple consecutive quantifiers (but allow legitimate non-greedy patterns like *?, +?, ??)
             /[+*]{2,}|[+*?]\?[+*]|\?[+*]/,
+            // Cockpit: a group that holds a quantifier and is itself repeated without an upper bound, like (\w+\s?)*, (?:a+){2,} or (#\w+){1,}
+            /\((?:[^()\\]|\\.)*(?:[+*]|\{\d+,\d*\})(?:[^()\\]|\\.)*\)\s*(?:[+*]|\{\d+,\d*\})/,
         ]
         var source = String(pattern)
         return !dangerousPatterns.some(function(dangerous){ return dangerous.test(source) })
@@ -122,15 +145,72 @@
         }
     }
 
+    // The probe's sizes, in units: one more at a time while small (an exponential pattern grows several times per unit, so the step that trips
+    // the budget can only cost a few budgets), then a quarter more at a time up to PROBE_MAX_CHARS (where a polynomial pattern shows).
+    function probeCounts(unitLength){
+        var counts = []
+        var most = Math.max(1, Math.floor(PROBE_MAX_CHARS / unitLength))
+        for (var count = 1; count <= Math.min(32, most); count++) counts.push(count)
+        for (var next = 40; next <= most; next = Math.ceil(next * 1.25)) counts.push(next)
+        return counts
+    }
+
+    // How long one probe step takes: the tag pattern walked over the text as scanTags walks a line, the exclude pattern tested once.
+    function timeStep(regex, text, global, now){
+        var started = now()
+        if (global){
+            regex.lastIndex = 0
+            var match
+            while ((match = regex.exec(text)) !== null){
+                if (!match[0]){
+                    regex.lastIndex = match.index + 1
+                    if (regex.lastIndex > text.length) break
+                }
+            }
+            regex.lastIndex = 0
+        } else {
+            regex.test(text)
+        }
+        return now() - started
+    }
+
+    /** patternRunsAway *****************************************************************************************************************************
+     * The timed half of the safety check, because no static rule catches every shape of catastrophic backtracking. The compiled pattern is run     *
+     * over a few families of hostile text of growing size - repeated letters, words, tag-like tokens and digits, each ended by a character that    *
+     * makes the match fail - and a step slower than PROBE_BUDGET_MS refuses it. A slow step is run once more before it counts, so a pause of the   *
+     * machine (a collection, another process) cannot refuse a sane pattern; a step four budgets slow needs no second look. A sane pattern costs a  *
+     * few milliseconds in all: it runs at startup and on a setting change, in the host and in each content script. `now` is the clock, a parameter *
+     * so the harness can drive it.                                                                                                                 *
+     ***********************************************************************************************************************************************/
+    function patternRunsAway(regex, global, now){
+        for (var unit = 0; unit < PROBE_UNITS.length; unit++){
+            var counts = probeCounts(PROBE_UNITS[unit].length)
+            for (var tail = 0; tail < PROBE_TAILS.length; tail++){
+                for (var step = 0; step < counts.length; step++){
+                    var text = PROBE_UNITS[unit].repeat(counts[step]) + PROBE_TAILS[tail]
+                    var took = timeStep(regex, text, global, now)
+                    if (took > PROBE_BUDGET_MS && (took > 4 * PROBE_BUDGET_MS || timeStep(regex, text, global, now) > PROBE_BUDGET_MS)) return true
+                }
+            }
+        }
+        return false
+    }
+
     /** compile *************************************************************************************************************************************
      * The two settings turned into the syntax every other function takes. A pattern the user typed can be empty, broken or dangerous, and none of  *
      * those may stop Cockpit: the tag pattern then falls back to the owner's default and the exclude pattern to no exclusion, and `problems` says  *
      * which setting failed and why, so a settings screen or a log can tell the user. Absent values (undefined or null) are the defaults, which is  *
      * what compile({}) gives. The tag pattern always gets the g flag (the scan walks the matches); the exclude pattern gets none, so its test()    *
-     * carries no state between tags. `key` changes exactly when the effective patterns change: the index is emptied on a changed key.              *
+     * carries no state between tags. `key` changes exactly when the effective patterns change, or the parsing rules (RULES_REVISION): the index is *
+     * emptied on a changed key and a saved index under another key is refused.                                                                     *
+     *                                                                                                                                              *
+     * UNSAFE is decided twice: by isRegexSafe on the text of the pattern, then by patternRunsAway on the compiled pattern with the clock in        *
+     * `probe.now` (Date.now when not given). The owner's two default patterns are known to be safe and skip both, so compile({}) costs nothing.    *
+     * A pattern that is refused falls back exactly as a broken one does.                                                                           *
      ***********************************************************************************************************************************************/
-    function compile(options){
+    function compile(options, probe){
         var source = options || {}
+        var now = probe && typeof probe.now === 'function' ? probe.now : Date.now
         var problems = []
         var tagSource = source.tagRegex === undefined || source.tagRegex === null ? DEFAULT_TAG_REGEX : String(source.tagRegex)
         var tag = null
@@ -138,6 +218,10 @@
         if (tagSource !== DEFAULT_TAG_REGEX){
             if (!isRegexSafe(tagSource)) problems.push({ setting: 'tagRegex', reason: 'unsafe' })
             else if (!(tag = tryRegExp(tagSource, 'g'))) problems.push({ setting: 'tagRegex', reason: 'invalid' })
+            else if (patternRunsAway(tag, true, now)){
+                problems.push({ setting: 'tagRegex', reason: 'unsafe' })
+                tag = null
+            }
             if (!tag) tagSource = DEFAULT_TAG_REGEX
         }
         if (!tag){
@@ -149,14 +233,20 @@
         var exclude = null
         if (excludeSource.trim() === ''){
             excludeSource = ''
+        } else if (excludeSource === DEFAULT_EXCLUDE_REGEX){
+            exclude = tryRegExp(excludeSource, '')
         } else if (!isRegexSafe(excludeSource)){
             problems.push({ setting: 'excludeRegex', reason: 'unsafe' })
             excludeSource = ''
         } else if (!(exclude = tryRegExp(excludeSource, ''))){
             problems.push({ setting: 'excludeRegex', reason: 'invalid' })
             excludeSource = ''
+        } else if (patternRunsAway(exclude, false, now)){
+            problems.push({ setting: 'excludeRegex', reason: 'unsafe' })
+            exclude = null
+            excludeSource = ''
         }
-        return { tag: tag, exclude: exclude, key: JSON.stringify([tagSource, excludeSource]), problems: problems }
+        return { tag: tag, exclude: exclude, key: JSON.stringify([RULES_REVISION, tagSource, excludeSource]), problems: problems }
     }
 
     /** kindOf **************************************************************************************************************************************
@@ -243,12 +333,15 @@
      * masked stretch is dropped by its OWN position (Tag Navigator judged a tag by the first indexOf of its text, so `#a` inside a code span hid   *
      * an `#a` after it), and the exclude pattern is tested on the lowercased match. A pattern that can match the empty string is stepped past such *
      * a match instead of looping on it. `ranges` is the line's mask when the caller already has it; otherwise it is computed only once a match     *
-     * needs it and the line has a backtick or a comment opener at all.                                                                             *
+     * needs it and the line has a backtick or a comment opener at all. Only the first SCAN_LIMIT characters are read; a tag that runs into that    *
+     * edge of a longer line is cut, so it is left out rather than stored half.                                                                     *
      ***********************************************************************************************************************************************/
-    function scanTags(line, syntax, ranges){
+    function scanTags(fullLine, syntax, ranges){
         var found = []
         var regex = syntax && syntax.tag
         if (!regex) return found
+        var capped = fullLine.length > SCAN_LIMIT
+        var line = capped ? fullLine.slice(0, SCAN_LIMIT) : fullLine
         var mask = ranges || null
         regex.lastIndex = 0
         var match
@@ -259,8 +352,9 @@
                 if (regex.lastIndex > line.length) break
                 continue
             }
-            if (mask === null) mask = (line.indexOf('`') >= 0 || line.indexOf('<!--') >= 0) ? maskLine(line, false).ranges : []
+            if (mask === null) mask = (fullLine.indexOf('`') >= 0 || fullLine.indexOf('<!--') >= 0) ? maskLine(fullLine, false).ranges : []
             if (mask.length && insideRanges(mask, match.index)) continue
+            if (capped && match.index + label.length >= SCAN_LIMIT) continue
             var key = label.toLowerCase()
             if (syntax.exclude && syntax.exclude.test(key)) continue
             found.push({ index: match.index, label: label, key: key })
@@ -354,6 +448,14 @@
     }
 
     var FENCE = /^\s*(`{3,}|~{3,})(.*)$/
+    var QUOTE_PREFIX = /^(?:[ \t]*>[ \t]?)+/
+
+    // A line's blockquote depth (how many `>` lead it) and what is left of it once they are taken off.
+    function quoteOf(line){
+        var prefix = QUOTE_PREFIX.exec(line)
+        if (!prefix) return { depth: 0, inner: line }
+        return { depth: prefix[0].split('>').length - 1, inner: line.slice(prefix[0].length) }
+    }
 
     /** parseBody ***********************************************************************************************************************************
      * Ported from Inline Tag Navigator, Copyright (c) 2024 Alon Diament, MIT License (src/parser.ts, parseTagsLines: the line walk, the            *
@@ -366,6 +468,11 @@
      * every line. A tab counts as four columns. A thematic break (`* * *`) is not a list marker. A marker opens a list only from outside an        *
      * indented block, so a snippet whose first line looks like a list item does not leak the rest of the snippet; only a new top-level block after *
      * a blank line closes it.                                                                                                                      *
+     *                                                                                                                                              *
+     * FENCES AND THEIR CONTAINERS (the 2.12 review): a fence inside a quote is a fence (`> ```` opens one), and it ends where its quote ends, as   *
+     * Markdown ends a quoted code block on the first line without the `>`; inside a fence only a closing line at the same quote depth closes it. A *
+     * fence-shaped line that is itself indented code (four columns, no open list, after a blank line or inside indented code) is code text, not a  *
+     * fence, so it cannot swallow the rest of the note. A fence left open inside a list item does run to the end of the note, as Markdown has it.  *
      ***********************************************************************************************************************************************/
     function parseBody(body, syntax){
         var out = []
@@ -383,20 +490,25 @@
             // A comment carried over from above holds even a fence-shaped line: Markdown ends an HTML comment only at its -->.
             var startsInComment = inComment && !fence && !inMatter
             var isFenceLine = false
+            var lineIndent = /^[ \t]*/.exec(line)[0].replace(/\t/g, '    ').length
+            var lineIsBlank = /^\s*$/.test(line)
             if (!startsInComment && !inMatter){
-                var fenceMatch = FENCE.exec(line)
+                var quote = quoteOf(line)
+                // The quote a fence was opened in has ended: so has the fence, and this line is read afresh.
+                if (fence && quote.depth < fence.depth) fence = null
+                var fenceMatch = FENCE.exec(quote.inner)
+                var indentedCodeLine = quote.depth === 0 && !lineIsBlank && lineIndent >= 4 && !inList && (prevLineBlank || inIndentedCode)
                 if (fence){
                     isFenceLine = true
-                    if (fenceMatch && fenceMatch[1].charAt(0) === fence.char && fenceMatch[1].length >= fence.length && fenceMatch[2].trim() === '') fence = null
-                } else if (fenceMatch && !(fenceMatch[1].charAt(0) === '`' && fenceMatch[2].indexOf('`') >= 0)){
+                    if (quote.depth === fence.depth && fenceMatch && fenceMatch[1].charAt(0) === fence.char && fenceMatch[1].length >= fence.length &&
+                        fenceMatch[2].trim() === '') fence = null
+                } else if (!indentedCodeLine && fenceMatch && !(fenceMatch[1].charAt(0) === '`' && fenceMatch[2].indexOf('`') >= 0)){
                     // A backtick fence's info string cannot hold a backtick: ```a``` is inline code on one line, not a fence.
-                    fence = { char: fenceMatch[1].charAt(0), length: fenceMatch[1].length }
+                    fence = { char: fenceMatch[1].charAt(0), length: fenceMatch[1].length, depth: quote.depth }
                     isFenceLine = true
                 }
             }
             var inFence = isFenceLine || fence !== null
-            var lineIndent = /^[ \t]*/.exec(line)[0].replace(/\t/g, '    ').length
-            var lineIsBlank = /^\s*$/.test(line)
             var isThematicBreak = /^ {0,3}([-*_])[ \t]*(\1[ \t]*){2,}$/.test(line)
             var isMarker = !isThematicBreak && /^[ \t]*([-*+]|\d+[.)])[ \t]/.test(line)
             if (isMarker && (lineIndent < 4 || inList)){
@@ -471,7 +583,7 @@
         var list = Array.isArray(lines) ? lines : String(lines == null ? '' : lines).split('\n')
         var wanted = String(text == null ? '' : text)
         var start = Math.floor(Number(n))
-        if (!Number.isFinite(start)) start = 0
+        start = Number.isFinite(start) ? Math.min(Math.max(start, -1), list.length) : 0
         if (start >= 0 && start < list.length && displayText(list[start]) === wanted) return start
         var reach = Math.max(start, list.length - start)
         for (var distance = 1; distance <= reach; distance++){
@@ -965,6 +1077,8 @@
         DEFAULT_TAG_REGEX: DEFAULT_TAG_REGEX,
         DEFAULT_EXCLUDE_REGEX: DEFAULT_EXCLUDE_REGEX,
         DEFAULT_COLOURS: DEFAULT_COLOURS,
+        RULES_REVISION: RULES_REVISION,
+        SCAN_LIMIT: SCAN_LIMIT,
         isRegexSafe: isRegexSafe,
         compile: compile,
         kindOf: kindOf,
