@@ -6941,9 +6941,10 @@ async function main() {
             searchNotes: () => Object.values(notes).filter(item => !item.is_todo).map(isStrip),
             folders: [{ id: isFolder, title: 'Inline', parent_id: '' }],
             initialSettings: Object.assign({ inlineTags: true, profileData: isProfiles, currentProfileID: 1 }, settings || {}),
-            // The unread to-do's body cannot be read, so no reader - a ring fill, or the Index round's driver once merged - ever indexes it.
+            // The unread to-do's body cannot be read, so no reader ever indexes it: not a ring fill (['body'] off, ['body', 'encryption_applied']
+            // on) and not the index's own pass (['body', 'encryption_applied']). Every read that asks for the body fails; the reads of its record pass.
             onNoteGet: async (id, query) => {
-                if (id === isId(5) && query && Array.isArray(query.fields) && query.fields.length === 1 && query.fields[0] === 'body') throw new Error('not readable in this check')
+                if (id === isId(5) && query && Array.isArray(query.fields) && query.fields.includes('body')) throw new Error('not readable in this check')
             },
         }, extra || {}))
     }
@@ -7209,7 +7210,9 @@ async function main() {
     })
 
     await test('inline tag search (host): the @ / + / # names come from the index - sorted, at most 200, the count in the label, nested parents included, no data call', async () => {
-        const state = await isRun()
+        // Untagged bodies everywhere, so the index holds only what this check offers: the startup render's ring fill hands every body it reads
+        // to the index (one body, two readers), and isItems' own bodies would add their names.
+        const state = await isRun(null, null, isItems().map(item => ({ ...item, body: 'nothing tagged' })))
         const index = global.CockpitInlineTagIndex
         const many = Array.from({ length: 250 }, (_, i) => `- [ ] @N${String(i).padStart(3, '0')} task`).join('\n')
         index.offerBody(isId(1), 1001, many + '\n#Proj/sub one\n#proj two')
