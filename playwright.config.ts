@@ -24,12 +24,18 @@ export default defineConfig({
   timeout: 240_000,
   // A stuck suite must stop itself before the CI job's timeout-minutes hard-cancels it: a global
   // timeout ends the run gracefully and still writes the HTML report and traces (a hard cancel does
-  // not), so failures stay diagnosable. Kept comfortably under the workflow's 40-minute job cap.
+  // not), so failures stay diagnosable. Kept comfortably under the workflow's 50-minute job cap.
   //
   // globalTimeout covers globalSetup too, so time spent queueing for the machine-wide lock would
   // otherwise come out of the suite's budget. Locally the lock-wait budget is therefore ADDED on top
   // (the suite still gets its full 30 minutes once its turn comes); on CI each repo has its own VM,
   // the lock is never contended, and the cap stays exactly where the job's own limit needs it.
+  //
+  // Raised 34 -> 44 for 2.12.0's three inline-tag files (the list, the search terms, the editor and viewer; 44 cases, the
+  // editor file launching Joplin twice). On CI the e2e job went from 25.8 minutes at 2.11.1 to 29.7 and 31.9 on the two
+  // green runs of the release day, and the third, on a slower runner with one test failing through its retry, reached
+  // the 34-minute cap with nine tests not run. The workflow's job cap moves 40 -> 50 with it, keeping the order: the
+  // suite's own cap ends a stuck run first.
   //
   // Left at 34 for 2.8's twenty-third file (Jot called from the panel): one more Joplin launch, with a second plugin
   // installed beside Cockpit, one visit to the Options screen and four short cases.
@@ -57,7 +63,7 @@ export default defineConfig({
   // tests in ~12 minutes, and each file launches its own Joplin while the gesture cases each wait out a settle
   // and a panel refresh. A healthy full run is still well under the cap; what the cap is for is a stuck one
   // ending itself gracefully, with its report and traces written.
-  globalTimeout: 34 * 60_000 + (process.env.CI ? 0 : LOCK_WAIT_MS),
+  globalTimeout: 44 * 60_000 + (process.env.CI ? 0 : LOCK_WAIT_MS),
   expect: { timeout: 20_000 },
   // A single Joplin instance at a time.
   fullyParallel: false,

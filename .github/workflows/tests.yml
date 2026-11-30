@@ -30,7 +30,9 @@ jobs:
     # than being hard-cancelled here (a cancel skips the upload, which is why the first run left none).
     # Raised 28 → 40 for 2.3.0 alongside that globalTimeout's 25 → 30, keeping the same relationship:
     # the suite's own cap ends the run first, and this one is only the backstop behind it.
-    timeout-minutes: 40
+    # Raised 40 → 50 for 2.12.0 alongside that globalTimeout's 34 → 44: the three inline-tag files took the
+    # job from 26 minutes to 30-32, and one slower runner then ran into the suite's cap with nine tests not run.
+    timeout-minutes: 50
     env:
       # Must be >= the plugin's manifest app_min_version. Keep in sync with scripts/setup-e2e.sh.
       JOPLIN_E2E_VERSION: 3.6.14

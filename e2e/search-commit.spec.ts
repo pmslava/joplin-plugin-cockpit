@@ -224,10 +224,20 @@ test.describe('Search commit on Enter', () => {
     // Retried as a whole: the panel's periodic refresh can land at any moment, and a re-render closes an
     // open list when nothing is marked yet (with marks, reconcile carries them across - which is exactly
     // what this suite is here to exercise). Retyping is harmless and makes the open step deterministic.
+    //
+    // And retried until BOTH notebooks are in the list, not merely until a list is open. The list is built once,
+    // when it opens, from the notebooks the panel's last render embedded, and that render reads a notebook map
+    // cached for 20 seconds: a render that cached the map between the two createNotebook calls of beforeAll
+    // leaves the second notebook out until the cache has expired AND the panel has rendered again. An open list
+    // is never rebuilt on its own, so waiting on it cannot help; emptying the field (a commit, hence a render)
+    // and typing again can. This is what failed twice in a row on a slow CI runner at 2.12.0.
+    const filterRow = menu.locator('.dropdown-item', { hasText: filterNotebook });
+    const targetRow = menu.locator('.dropdown-item', { hasText: targetNotebook });
+    const bothOffered = async () => (await filterRow.count()) === 1 && (await targetRow.count()) === 1;
     await expect
       .poll(
         async () => {
-          if (await menu.count()) return true;
+          if ((await menu.count()) && (await bothOffered())) return true;
           await search.click();
           await search.press('Control+a');
           await search.press('Delete');
@@ -238,15 +248,13 @@ test.describe('Search commit on Enter', () => {
           // than merely losing it and retrying. Settled once, here, rather than papered over with a retry.
           await win.waitForTimeout(2_000);
           await search.pressSequentially('any:1 milk notebook:Cockpit', { delay: 20 });
-          return (await menu.count()) > 0;
+          return (await menu.count()) > 0 && (await bothOffered());
         },
-        { timeout: 30_000, intervals: [500, 1000, 2000] }
+        { timeout: 90_000, intervals: [500, 1000, 2000] }
       )
       .toBe(true);
 
     // Both notebooks this spec created are offered.
-    const filterRow = menu.locator('.dropdown-item', { hasText: filterNotebook });
-    const targetRow = menu.locator('.dropdown-item', { hasText: targetNotebook });
     await expect(filterRow).toHaveCount(1);
     await expect(targetRow).toHaveCount(1);
 
