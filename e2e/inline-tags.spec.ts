@@ -359,6 +359,49 @@ test.describe('Inline tag lines in the list (desktop)', () => {
       .toBe('inside');
   });
 
+  /** Whether Cockpit's alarm dialog is on screen: a plugin webview iframe carrying the picker's own form (as title-bar.spec.ts asks). */
+  async function alarmDialogOpen(win: Page): Promise<boolean> {
+    for (const frame of win.frames()) {
+      if (await frame.locator('#alarmForm').count().catch(() => 0)) return true;
+    }
+    return false;
+  }
+
+  // The owner, on a to-do's carrier row: "It is impossible now to press left or right in the todo circle." A to-do's carrier carries the
+  // to-do's own tick circle: the pointer, the three-line tooltip, a click that ticks, a right click that opens the due-date picker.
+  test('a to-do\'s carrier row has the to-do\'s circle: a click ticks and unticks it, a right click opens the due-date picker', async () => {
+    const { win } = joplin;
+    await ensurePressed(win);
+    const folders = await apiJson('GET', '/folders?limit=100');
+    const folder = (folders.items || []).find((each: any) => each.title === book);
+    const id = (await apiJson('POST', '/notes', { title: `il-circle-${stamp}`, is_todo: 1, todo_due: 0, body: `- [ ] //${TM} +ZZ circle check`, parent_id: folder.id })).id;
+    ids.circle = id;
+    const panel = await agendaPanel(win);
+    const carrierCircle = panel.locator(`.todo.-carrier[data-note-id="${id}"] .todo-checkbox`).first();
+    const ownCircle = panel.locator(`.todo[data-todo-id="${id}"] .todo-checkbox`).first();
+    await expect(carrierCircle).toBeVisible({ timeout: PANEL_REFRESH_TIMEOUT });
+    expect((await seededGroups(win))['Tomorrow'].some((row) => row[1] === 'circle' && row[0] === 'carrier')).toBe(true);
+    const look = await carrierCircle.evaluate((el) => ({ cursor: getComputedStyle(el).cursor, title: el.getAttribute('title') || '' }));
+    expect(look.cursor).toBe('pointer');
+    // The to-do's own three-line tooltip: its checkboxes (its one line has a box), then the two clicks - the very title its own row's circle has.
+    expect(look.title.split('\n')).toEqual(['0/1 checkboxes done', 'Left click to tick/untick', 'Right click to change due']);
+    expect(look.title).toBe(await ownCircle.getAttribute('title'));
+    await carrierCircle.click();
+    await expect.poll(async () => (await apiJson('GET', `/notes/${id}?fields=todo_completed`)).todo_completed, { timeout: 30_000 }).toBeGreaterThan(0);
+    await expect.poll(async () => ownCircle.isChecked(), { timeout: 30_000 }).toBe(true);
+    await expect.poll(async () => carrierCircle.isChecked(), { timeout: 30_000 }).toBe(true);
+    await carrierCircle.click();
+    await expect.poll(async () => (await apiJson('GET', `/notes/${id}?fields=todo_completed`)).todo_completed, { timeout: 30_000 }).toBe(0);
+    await expect.poll(async () => ownCircle.isChecked(), { timeout: 30_000 }).toBe(false);
+    // A right click opens what a right click on the to-do's own circle opens: Cockpit's due-date picker.
+    for (const circle of [ownCircle, carrierCircle]) {
+      await circle.click({ button: 'right' });
+      await expect.poll(() => alarmDialogOpen(win), { timeout: 30_000 }).toBe(true);
+      await win.locator('.user-webview-dialog button:has-text("Cancel")').last().click();
+      await expect.poll(() => alarmDialogOpen(win), { timeout: 30_000 }).toBe(false);
+    }
+  });
+
   test('in the Light, Dark and Match Joplin themes the box is a blue square and the button reads pressed and released', async ({}, testInfo) => {
     test.setTimeout(240_000);
     const { win } = joplin;

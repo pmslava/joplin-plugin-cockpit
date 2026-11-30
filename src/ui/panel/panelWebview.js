@@ -793,6 +793,8 @@ function onNoteRowClicked(event, noteID){
     // A modifier click is selection only, exactly as on a to-do row: the press has already done the work and
     // the note must NOT also open (Ctrl-clicking a tenth row to add it to a batch cannot move the editor).
     if (event.ctrlKey || event.metaKey || event.shiftKey) return
+    // A to-do's carrier row (2.12) carries the to-do's tick circle: a click there ticks (its own onchange), and does not open, as on a to-do row.
+    if (event.target.classList.contains('todo-checkbox')) return
     if (event.target.classList.contains('todo-notebook')){
         applyNotebookFilterFromPill(event.target)
         return
@@ -824,8 +826,28 @@ function onNoteContextMenu(event, noteID){
         // A to-do's carrier (2.12) is drawn as a note row so its inline-tag lines have somewhere to hang, and says it is a to-do (data-is-todo),
         // so its menu is the to-do's. Read off the row the press is in, which the long press's synthetic event reaches as well.
         var carrierRow = event.target.closest ? event.target.closest('.todo[data-note-id]') : null
-        showNoteContextMenu(event, noteID, !!(carrierRow && carrierRow.dataset && carrierRow.dataset.isTodo === '1'))
+        var todoCarrier = !!(carrierRow && carrierRow.dataset && carrierRow.dataset.isTodo === '1')
+        if (todoCarrier && event.target.classList.contains('todo-checkbox')){
+            onCarrierCircleContextMenu(noteID)
+            return
+        }
+        showNoteContextMenu(event, noteID, todoCarrier)
     }
+}
+
+/** onCarrierCircleContextMenu (2.12) ***************************************************************************************************************
+ * A right click (or a long press) on the tick circle of a to-do's carrier row: what the same press on the to-do's own row's circle does            *
+ * (onTodoContextMenu's first branch) - the row joins the selection when it is not in it, and the due-date picker opens for the to-dos of the      *
+ * selection. The to-do counts as listed though its only row on screen may be this carrier (under a filter its own row can be left out).         *
+ ***************************************************************************************************************************************************/
+function onCarrierCircleContextMenu(todoID){
+    if (!selectedRowIDs.has(todoID)){
+        selectedRowIDs.clear()
+        selectedRowIDs.add(todoID)
+        lastClickedRowID = todoID
+        paintTodoSelection()
+    }
+    requestAlarm(window.RowSelection.schedulableIDs([...selectedRowIDs], listedTodoIDs().concat([todoID])))
 }
 
 /** Context menu ************************************************************************************************************************************
@@ -2445,7 +2467,18 @@ window.addEventListener('orientationchange', function(){ endTouchDrag('orientati
  * inferring the intended state from a search that has not caught up yet.                                                                             *
  ***************************************************************************************************************************************************/
 async function onTodoChecked(todoID, checked){
+    paintTodoCheckedCopies(todoID, checked)
     await webviewApi.postMessage(['todoChecked', todoID, checked]);
+}
+
+// Every other circle of the same to-do takes the tick at once - its own row, a pinned copy, its carrier row (2.12) - so the copies on screen
+// never disagree while the host's repaint is on its way (paint every copy, as the selection does).
+function paintTodoCheckedCopies(todoID, checked){
+    for (var row of allRows()){
+        if (rowIDOf(row) !== todoID) continue
+        var circle = row.querySelector('.todo-checkbox')
+        if (circle && circle.checked !== !!checked) circle.checked = !!checked
+    }
 }
 
 /** onShowMoreNotesClicked ***************************************************************************************************************************

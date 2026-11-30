@@ -11914,6 +11914,92 @@ async function main() {
         assert.ok(!/inline/.test(touchRows) && !/inline/.test(handlerBody('allRows')), 'the touch index and the selection read rows only')
     })
 
+    // -- a to-do's carrier has the to-do's circle (the owner's try of 2.12.0) --------------------------------------------------------------------
+    // "It is impossible now to press left or right in the todo circle. It works now as "hand" not "finger"." A to-do's carrier was drawn with a
+    // note's dead progress ring; it now carries the to-do's own tick circle, while the row stays a note row out of every drag.
+    const ilCircleOf = (html, attribute) => {
+        const at = html.indexOf(attribute)
+        assert.ok(at >= 0, `row ${attribute} drawn`)
+        const row = html.slice(html.lastIndexOf('<div', at), html.indexOf('</div>', at))
+        return { tag: row.slice(0, row.indexOf('>') + 1), circle: (/<input type="checkbox" class="todo-checkbox[\s\S]*?>/.exec(row) || [])[0] || null, ring: /class="note-progress/.test(row) }
+    }
+
+    await test('inline tag lines (carrier circle): a to-do\'s carrier draws the to-do\'s own tick circle - the same element as its own row, on desktop and mobile; a note\'s carrier keeps its ring', async () => {
+        for (const mobile of [false, true]){
+            const state = await ilRun({ showInlineLines: true }, null, mobile ? ilMobile : null)
+            if (!ilStable()) return
+            const html = ilList(state)
+            const carrier = ilCircleOf(html, `class="todo -note -carrier" data-note-id="${isId(23)}"`)
+            const own = ilCircleOf(html, `data-todo-id="${isId(23)}"`)
+            assert.ok(carrier.circle && !carrier.ring, `${mobile ? 'mobile' : 'desktop'}: the carrier has a tick circle and no ring`)
+            assert.strictEqual(carrier.circle.replace(/\s+/g, ' '), own.circle.replace(/\s+/g, ' '), 'the very circle the to-do\'s own row draws')
+            assert.ok(carrier.circle.includes(`onchange="onTodoChecked('${isId(23)}', this.checked)"`), 'a change posts the to-do\'s tick')
+            assert.strictEqual(carrier.circle.includes('Left click to tick/untick&#10;Right click to change due'), !mobile, mobile ? 'mobile: no hover hints' : 'desktop: the three-line tooltip')
+            assert.ok(carrier.tag.includes('data-is-todo="1"') && !carrier.tag.includes('draggable') && !carrier.tag.includes('ondragstart') && carrier.tag.includes('onNoteRowMouseDown'),
+                'the row stays a selectable note row, never draggable')
+            const note = ilCircleOf(html, `class="todo -note -carrier" data-note-id="${isId(22)}"`)
+            assert.ok(note.ring && !note.circle, 'a note\'s carrier: its ring, unchanged')
+        }
+    })
+
+    await test('inline tag lines (carrier circle): a completed to-do\'s carrier is drawn ticked and completed; a tick from it reaches the to-do and both copies repaint', async () => {
+        const done = isItem(66, 'Done one', 1, `- [ ] //${ilToday} @c on its day`, { todo_completed: 1000, todo_due: ilNoon + 5 * 86400000 })
+        const open = isItem(67, 'Open one', 1, `- [ ] //${ilToday} @c on its day too`, { todo_due: ilNoon + 5 * 86400000 })
+        const state = await ilRun({ showInlineLines: true }, null, ilMobile, [done, open])
+        if (!ilStable()) return
+        const doneCarrier = ilCircleOf(ilList(state), `data-note-id="${isId(66)}"`)
+        assert.ok(doneCarrier.tag.includes('class="todo -note -carrier -completed"') && / checked>$/.test(doneCarrier.circle), 'completed: the completed look and a ticked circle')
+        assert.ok(!ilCircleOf(ilList(state), `data-note-id="${isId(67)}"`).tag.includes('-completed'), 'open: not')
+        await state.panelMessageHandler(['todoChecked', isId(67), true])
+        const put = state.notePuts.find(each => each.id === isId(67))
+        assert.ok(put && Number(put.fields.todo_completed) > 0, 'the tick reached applyTodoChecked for that to-do')
+        const html = ilList(state)
+        assert.ok(/ checked>$/.test(ilCircleOf(html, `data-note-id="${isId(67)}"`).circle) && / checked>$/.test(ilCircleOf(html, `data-todo-id="${isId(67)}"`).circle), 'both copies drawn ticked')
+    })
+
+    await test('inline tag lines (carrier circle, webview): the circle ticks and does not open, its right click is the to-do circle\'s, a tick paints every copy at once', () => {
+        // onNoteRowClicked: a click on the circle is the tick's alone.
+        const opened = []
+        const rowClicked = new Function('onRowClicked', 'applyNotebookFilterFromPill', handlerBody('onNoteRowClicked') + '\n}; return onNoteRowClicked')((event, id) => opened.push(id), () => {})
+        rowClicked({ target: { classList: { contains: name => name === 'todo-checkbox' } } }, 'c')
+        rowClicked({ target: { classList: { contains: () => false } } }, 'c')
+        assert.deepStrictEqual(opened, ['c'], 'the circle does not open; the rest of the row does')
+        // onNoteContextMenu: the circle of a to-do's carrier goes the to-do circle's way; anything else is the row menu.
+        const routed = []
+        const noteMenu = new Function('showNoteContextMenu', 'onCarrierCircleContextMenu', 'IS_MOBILE', 'webviewApi', 'openNotebookOverlay', handlerBody('onNoteContextMenu') + '\n}; return onNoteContextMenu')(
+            (e, id, isTodo) => routed.push(['menu', id, isTodo]), (id) => routed.push(['circle', id]), false, {}, () => {})
+        const press = (zone, dataset) => ({ preventDefault(){}, target: { classList: { contains: name => name === zone }, closest: () => ({ dataset }) } })
+        noteMenu(press('todo-checkbox', { noteId: 'c', isTodo: '1' }), 'c')
+        noteMenu(press('todo-title', { noteId: 'c', isTodo: '1' }), 'c')
+        noteMenu(press('todo-checkbox', { noteId: 'm' }), 'm')
+        assert.deepStrictEqual(routed, [['circle', 'c'], ['menu', 'c', true], ['menu', 'm', false]])
+        // onCarrierCircleContextMenu: the to-do circle's branch - the row joins the selection, the picker opens for the selection's to-dos, the
+        // carrier's own to-do counted as listed though its own row may not be on screen.
+        const alarms = []
+        const selected = new Set(['other'])
+        let painted = 0
+        const circleMenu = new Function('selectedRowIDs', 'paintTodoSelection', 'requestAlarm', 'listedTodoIDs', 'window', 'lastClickedRowID',
+            handlerBody('onCarrierCircleContextMenu') + '\n}; return onCarrierCircleContextMenu')(selected, () => painted++, (ids) => alarms.push(ids), () => ['other'], { RowSelection }, null)
+        circleMenu('c')
+        assert.deepStrictEqual([[...selected], alarms, painted], [['c'], [['c']], 1], 'outside the selection: it becomes the selection, and its due date is asked')
+        selected.add('other')
+        circleMenu('c')
+        assert.deepStrictEqual(alarms[1], ['c', 'other'], 'inside a selection: the picker for the selection\'s to-dos')
+        assert.ok(handlerBody('onTodoContextMenu').includes('requestAlarm(schedulableSelection())'), 'as the to-do row\'s circle does')
+        // paintTodoCheckedCopies: every circle of the to-do takes the tick at once.
+        const circle = () => ({ checked: false })
+        const rows = [{ id: 't', box: circle() }, { id: 't', box: circle() }, { id: 'u', box: circle() }]
+        const paint = new Function('allRows', 'rowIDOf', handlerBody('paintTodoCheckedCopies') + '\n}; return paintTodoCheckedCopies')(
+            () => rows.map(row => ({ row, querySelector: () => row.box })), (row) => row.row.id)
+        paint('t', true)
+        assert.deepStrictEqual(rows.map(row => row.box.checked), [true, true, false])
+        assert.ok(handlerBody('onTodoChecked').includes('paintTodoCheckedCopies(todoID, checked)'), 'onTodoChecked paints them before posting')
+        // Out of every drag: the touch index gives a note row no info, the lift needs a to-do row, the between walk counts to-do rows only.
+        assert.ok(handlerBody('buildRowIndex').includes('info: row.dataset.todoId ? betweenGroupInfo(row) : null'), 'touch index: inert')
+        assert.ok(handlerBody('canLiftRow').includes('if (!row || !row.dataset || !row.dataset.todoId) return false'), 'never lifted')
+        assert.ok(handlerBody('betweenNeighbour').includes('el.dataset.todoId'), 'never a between neighbour')
+    })
+
     await test('inline tag lines (pins): a pinned note\'s carrier is marked pinned, its lines are not', async () => {
         const state = await ilRun({ showInlineLines: true }, { pinnedNoteIds: JSON.stringify([isId(22)]) })
         if (!ilStable()) return

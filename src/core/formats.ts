@@ -432,6 +432,23 @@ export function renderTodoRowHtml(todo, label, options?){
  * pickedNoteID is persisted desktop state that only powers selection highlighting/bulk actions a read-only peek row cannot use, so a peek row is kept    *
  * out of it. Every ordinary Notes-section row passes selectable:true and is byte-for-byte what renderNotesSection emitted before this was extracted.     *
  ***************************************************************************************************************************************************/
+/** carrierTodoCircleHtml (2.12) ********************************************************************************************************************
+ * The circle of a TO-DO's carrier row: the to-do's own tick circle, the very element renderTodoRowHtml draws (input.todo-checkbox: the ring, the  *
+ * checked state, the pointer, the three-line tooltip on desktop, onTodoChecked on a change), so a left click ticks the to-do and a right click     *
+ * opens its due date, as on every other row of that to-do. The owner, on the first build that drew a carrier's circle as a note's dead ring: "It   *
+ * is impossible now to press left or right in the todo circle." The row around it stays a note row (data-note-id, -carrier, data-is-todo, never  *
+ * draggable), so no drag rule changes; onNoteRowClicked and onNoteContextMenu route the circle as onTodoRowClicked and onTodoContextMenu do.     *
+ ***************************************************************************************************************************************************/
+function carrierTodoCircleHtml(todo, mobile){
+    var checkedString = todo.todo_completed ? "checked" : ""
+    var checkboxHints = mobile ? "" : "&#10;Left click to tick/untick&#10;Right click to change due"
+    var total = Number(todo.checkboxTotal) || 0
+    var percent = total ? Math.round((Number(todo.checkboxDone) || 0) / total * 100) : 0
+    var progressTitle = total ? `${todo.checkboxDone}/${total} checkboxes done` : "No checkboxes inside"
+    return `<input type="checkbox" class="todo-checkbox${total ? "" : " -plain"}" style="--percent: ${percent};" title="${escapeHtml(progressTitle)}${checkboxHints}"
+                    onchange="onTodoChecked('${todo.id}', this.checked)" ${checkedString}>`
+}
+
 export function renderNoteRowHtml(note, options?){
     var mobile = !!(options && options.mobile)
     var selectable = !options || options.selectable !== false
@@ -439,6 +456,9 @@ export function renderNoteRowHtml(note, options?){
     // and a to-do's carrier says it is a to-do (data-is-todo), so its context menu is the to-do's. Neither is written for any other row.
     var carrier = options && options.carrier ? " -carrier" : ""
     var isTodo = options && options.carrier && options.isTodo ? ` data-is-todo="1"` : ""
+    // A to-do's carrier has the to-do's tick circle and, completed, the to-do's completed look (carrierTodoCircleHtml).
+    var todoCarrier = !!(options && options.carrier && options.isTodo)
+    var completed = todoCarrier && note.todo_completed ? " -completed" : ""
     var titleHint = mobile ? "" : ` title="Left click to show&#10;Right click to options&#10;Double click to new window"`
     var notebookHints = mobile ? "" : "&#10;Left click to filter by this&#10;Right click to move"
     var notebookString = note.notebookTitle
@@ -450,11 +470,11 @@ export function renderNoteRowHtml(note, options?){
     var selectHandler = selectable ? `
                 onmousedown="onNoteRowMouseDown(event, '${note.id}')"` : ""
     return `
-            <div class="todo -note${carrier}" data-note-id="${note.id}"${isTodo}${selectHandler}
+            <div class="todo -note${carrier}${completed}" data-note-id="${note.id}"${isTodo}${selectHandler}
                 onclick="onNoteRowClicked(event, '${note.id}')"
                 ondblclick="onRowDoubleClicked(event, '${note.id}')"
                 oncontextmenu="onNoteContextMenu(event, '${note.id}')">
-                <span class="note-progress${total ? "" : " -empty"}" style="--percent: ${percent};" title="${escapeHtml(progressTitle)}"></span>
+                ${todoCarrier ? carrierTodoCircleHtml(note, mobile) : `<span class="note-progress${total ? "" : " -empty"}" style="--percent: ${percent};" title="${escapeHtml(progressTitle)}"></span>`}
                 <a class="todo-title"${titleHint}>${escapeHtml(note.title)}</a>
                 ${notebookString}
             </div>
@@ -1637,16 +1657,20 @@ class WeekFormat extends DateFormat {
         // A carrier (2.12) is marked as renderNoteRowHtml marks one, and shows no time: its pseudo-due is the day's 23:59, which nobody wrote.
         var carrier = slot.carrier ? " -carrier" : ""
         var isTodo = slot.carrier && slot.isTodo ? ` data-is-todo="1"` : ""
+        // A to-do's carrier card has the to-do's tick circle and completed look, as renderNoteRowHtml gives a to-do's carrier row.
+        var todoCarrier = !!(slot.carrier && slot.isTodo)
+        var completed = todoCarrier && note.todo_completed ? " -completed" : ""
+        var circle = todoCarrier ? carrierTodoCircleHtml(note, mobile) : `<span class="note-progress${total ? "" : " -empty"}" style="--percent: ${percent};" title="${escapeHtml(progressTitle)}"></span>`
         var time = slot.carrier ? "" : `
                         <span class="week-card-time">${escapeHtml(this.getTimeString(slot.todo_due))}</span>`
         return `
-                <div class="todo -note -card${carrier}" data-note-id="${note.id}"${isTodo}
+                <div class="todo -note -card${carrier}${completed}" data-note-id="${note.id}"${isTodo}
                     onmousedown="onNoteRowMouseDown(event, '${note.id}')"
                     onclick="onNoteRowClicked(event, '${note.id}')"
                     ondblclick="onRowDoubleClicked(event, '${note.id}')"
                     oncontextmenu="onNoteContextMenu(event, '${note.id}')">
                     <div class="week-card-head">
-                        <span class="note-progress${total ? "" : " -empty"}" style="--percent: ${percent};" title="${escapeHtml(progressTitle)}"></span>${time}
+                        ${circle}${time}
                         ${notebookString}
                     </div>
                     <a class="todo-title"${titleHint}>${escapeHtml(note.title)}</a>
