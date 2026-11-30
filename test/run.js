@@ -11598,9 +11598,10 @@ async function main() {
     // What a line carries as the list drew it, read back from the markup as the webview reads its data attributes (entities decoded).
     const ilDecode = (value) => value.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
     const ilDrawn = (state, id, n) => {
-        const match = new RegExp(`data-line-note="${id}">[\\s\\S]*?<div class="inline-line[^"]*" data-line="${n}" data-text="([^"]*)" data-rank="(\\d+)" data-count="(\\d+)"`).exec(ilList(state))
+        const match = new RegExp(`data-line-note="${id}">[\\s\\S]*?<div class="inline-line[^"]*" data-line="${n}" data-text="([^"]*)" data-rank="(\\d+)" data-count="(\\d+)"( data-twins="([0-9,]*)")?`).exec(ilList(state))
         assert.ok(match, `line ${n} of ${id} is drawn`)
-        return [ilDecode(match[1]), Number(match[2]), Number(match[3])]
+        // As the webview posts it (inlineLineDrawn): the twins' numbers from data-twins, or the line's own number when it has none.
+        return [ilDecode(match[1]), Number(match[2]), Number(match[3]), match[5] ? match[5].split(',').map(Number) : [n]]
     }
     const ilTick = (state, id, n, checked) => state.panelMessageHandler(['inlineLineChecked', id, n, checked, ...ilDrawn(state, id, n)])
 
@@ -11684,13 +11685,21 @@ async function main() {
         const handlers = new Function('webviewApi', [handlerBody('onInlineLineClicked') + '\n}', handlerBody('onInlineLineChecked') + '\n}', handlerBody('inlineLineDrawn') + '\n}',
             'return { click: onInlineLineClicked, check: onInlineLineChecked }'].join('\n'))({ postMessage: m => posted.push(m) })
         // The line as drawn: its text as the index held it (the browser decodes the attribute's entities), and its twins.
-        const drawnLine = { dataset: { text: 'a & "b" <c>', rank: '1', count: '2' } }
+        const drawnLine = { dataset: { text: 'a & "b" <c>', rank: '1', count: '2', twins: '1,3' } }
         const inLine = (extra) => Object.assign({ closest: sel => (sel === '.inline-line' ? drawnLine : null) }, extra)
         handlers.click({ target: inLine({ classList: { contains: name => name === 'inline-line-box' } }), currentTarget: drawnLine }, 'n', 3)
         handlers.click({ target: inLine({ classList: { contains: () => false } }), currentTarget: inLine({}) }, 'n', 3)
-        assert.deepStrictEqual(posted, [['inlineLineClicked', 'n', 3, 'a & "b" <c>', 1, 2]], 'the box press does not open; the line does, with what was drawn')
+        assert.deepStrictEqual(posted, [['inlineLineClicked', 'n', 3, 'a & "b" <c>', 1, 2, [1, 3]]], 'the box press does not open; the line does, with what was drawn')
         handlers.check('n', 3, true, inLine({}))
-        assert.deepStrictEqual(posted.slice(-1), [['inlineLineChecked', 'n', 3, true, 'a & "b" <c>', 1, 2]], 'a tick carries the text and the twins too')
+        assert.deepStrictEqual(posted.slice(-1), [['inlineLineChecked', 'n', 3, true, 'a & "b" <c>', 1, 2, [1, 3]]], 'a tick carries the text, the twins and their line numbers too')
+        // A line without twins carries no data-twins and names itself; a line drawn without its data posts nothing at all.
+        const single = { dataset: { text: 'alone', rank: '0', count: '1' } }
+        handlers.check('n', 7, false, { closest: () => single })
+        assert.deepStrictEqual(posted.slice(-1), [['inlineLineChecked', 'n', 7, false, 'alone', 0, 1, [7]]])
+        const before = posted.length
+        handlers.check('n', 7, true, { closest: () => ({ dataset: {} }) })
+        handlers.click({ target: { classList: { contains: () => false }, closest: () => ({ dataset: {} }) }, currentTarget: { closest: () => ({ dataset: {} }) } }, 'n', 7)
+        assert.strictEqual(posted.length, before, 'no data, no message')
         const menus = []
         const noteMenu = new Function('showNoteContextMenu', 'IS_MOBILE', 'webviewApi', 'openNotebookOverlay', handlerBody('onNoteContextMenu') + '\n}; return onNoteContextMenu')((e, id, isTodo) => menus.push([id, isTodo]), false, {}, () => {})
         const pressIn = (dataset) => ({ preventDefault(){}, target: { classList: { contains: () => false }, closest: () => ({ dataset }) } })
@@ -11719,9 +11728,10 @@ async function main() {
         ]
         const twin = (n) => InlineLines.twinOf(lines, lines.find(line => line.n === n))
         assert.deepStrictEqual([0, 1, 2, 3, 5].map(twin), [
-            { rank: 0, count: 3 }, { rank: 1, count: 3 }, { rank: 0, count: 1 }, { rank: 0, count: 1 }, { rank: 2, count: 3 },
-        ], 'an open and a ticked box are the same kind; a line without a box is another; another text is another')
-        assert.deepStrictEqual(InlineLines.twinOf([], ilLine(0, 'x')), { rank: 0, count: 1 }, 'a line the list holds alone still counts itself')
+            { rank: 0, count: 3, lines: [0, 1, 5] }, { rank: 1, count: 3, lines: [0, 1, 5] }, { rank: 0, count: 1, lines: [2] }, { rank: 0, count: 1, lines: [3] }, { rank: 2, count: 3, lines: [0, 1, 5] },
+        ], 'an open and a ticked box are the same kind; a line without a box is another; another text is another; the twins\' numbers rising')
+        assert.deepStrictEqual(InlineLines.twinOf([ilLine(9, 'x', { box: 0 }), ilLine(4, 'x', { box: 0 })], ilLine(9, 'x', { box: 0 })), { rank: 1, count: 2, lines: [4, 9] }, 'in line order whatever the list\'s')
+        assert.deepStrictEqual(InlineLines.twinOf([], ilLine(0, 'x')), { rank: 0, count: 1, lines: [0] }, 'a line the list holds alone still counts itself')
     })
 
     await test('inline tag lines (twins): every drawn line carries its text as the index held it and its twins, entities and all', async () => {
@@ -11731,7 +11741,10 @@ async function main() {
         const drawn = [0, 1, 2, 3].map(n => ilDrawn(state, isId(61), n))
         const stored = global.CockpitInlineTagIndex.inlineIndex().linesOf(isId(61))
         assert.deepStrictEqual(drawn.map(each => each[0]), [0, 1, 2, 3].map(n => stored.find(line => line.n === n).text), 'the text, byte for byte the index\'s')
-        assert.deepStrictEqual(drawn.map(each => each.slice(1)), [[0, 2], [1, 2], [0, 1], [0, 1]], 'and the twins')
+        assert.deepStrictEqual(drawn.map(each => each.slice(1)), [[0, 2, [0, 1]], [1, 2, [0, 1]], [0, 1, [2]], [0, 1, [3]]], 'and the twins')
+        const tags = [...ilList(state).matchAll(/<div class="inline-line[^"]*" data-line="(\d+)"[^>]*>/g)].filter(match => match[0].includes('data-text="//' + ilToday + ' @t'))
+        assert.deepStrictEqual(tags.map(match => [match[1], (/ data-twins="([^"]*)"/.exec(match[0]) || [])[1] || null]).sort(), [['0', '0,1'], ['1', '0,1'], ['2', null], ['3', null]],
+            'data-twins only when there are twins')
         assert.ok(ilList(state).includes('data-text="//' + ilToday + ' @t a &amp; &quot;b&quot; &#39;c&#39; &lt;d&gt;"'), 'escaped in the attribute')
     })
 
@@ -11761,8 +11774,8 @@ async function main() {
         await state.panelMessageHandler(['inlineLineChecked', isId(22), 2, true, ...drawn])
         assert.strictEqual(atWrite, 1, 'already ticked in the index while the write was out, so a repaint in between draws the user\'s box')
         const panelSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'panel', 'panel.ts'), 'utf8')
-        assert.ok(panelSource.includes('await setInlineLineChecked(noteID, drawn.n, checked, drawn.text, { rank: drawn.rank, count: drawn.count })'), 'the tick: text and twins handed on')
-        assert.ok(panelSource.includes('await openInlineLine(clicked.noteID, clicked.n, clicked.text, { rank: clicked.rank, count: clicked.count })'), 'the click: likewise')
+        assert.ok(panelSource.includes('var twin = { rank: drawn.rank, count: drawn.count, lines: drawn.lines }') && panelSource.includes('await setInlineLineChecked(noteID, drawn.n, checked, drawn.text, twin)'), 'the tick: text, twins and their numbers handed on')
+        assert.ok(panelSource.includes('var clickedTwin = { rank: clicked.rank, count: clicked.count, lines: clicked.lines }') && panelSource.includes('await openInlineLine(clicked.noteID, clicked.n, clicked.text, clickedTwin)'), 'the click: likewise')
     })
 
     await test('inline tag lines (twins): a malformed line message does nothing - no write, no open, no toast', async () => {
@@ -11781,6 +11794,17 @@ async function main() {
             [isId(22), 2, true, text, 1, 1],
             [isId(22), 2, true, text, 0, 0],
             [isId(22), 2, true, text, -1, 1],
+            [isId(22), 2, true, text, 0, 1, [3]],
+            [isId(22), 2, true, text, 0, 1, 2],
+            [isId(22), 2, true, text, 0, 1, [2, 3]],
+            [isId(22), 2, true, text, 0, 2],
+            [isId(22), 2, true, text, 0, 2, [2]],
+            [isId(22), 2, true, text, 0, 2, [3, 2]],
+            [isId(22), 2, true, text, 0, 2, [2, 2]],
+            [isId(22), 2, true, text, 0, 2, [2, -4]],
+            [isId(22), 2, true, text, 0, 2, [2, 4.5]],
+            [isId(22), 2, true, text, 1, 2, [2, 4]],
+            [isId(22), 2, true, text, 0, 2, '2,4'],
         ]
         const calls = state.commandCalls.length
         const messages = state.panelMessages.length
@@ -11792,6 +11816,58 @@ async function main() {
         assert.strictEqual(state.notePuts.length, 0, 'no write')
         assert.ok(!state.commandCalls.slice(calls).some(call => call.name === 'openNote'), 'no open')
         assert.ok(!state.panelMessages.slice(messages).some(message => message[0] === 'panelToast'), 'no toast')
+    })
+
+    await test('inline tag lines (twins): a well-formed message with twins is acted on - their numbers rising, this line\'s at its rank', async () => {
+        const body = [`- [ ] //${ilToday} @t same`, `- [ ] //${ilToday} @t same`].join('\n')
+        const state = await ilRun({ showInlineLines: true }, null, ilMobile, [isItem(63, 'Twice', 0, body)])
+        if (!ilStable()) return
+        const drawn = ilDrawn(state, isId(63), 1)
+        assert.deepStrictEqual(drawn.slice(1), [1, 2, [0, 1]], 'the second of two twins, at lines 0 and 1')
+        await state.panelMessageHandler(['inlineLineChecked', isId(63), 1, true, ...drawn])
+        assert.strictEqual(state.notePuts.length, 1, 'written')
+        assert.strictEqual(state.notePuts[0].body, [`- [ ] //${ilToday} @t same`, `- [x] //${ilToday} @t same`].join('\n'), 'the second one')
+    })
+
+    await test('inline tag lines (twins): a line\'s twins are counted on the very read its placement used - an index changed later in the render does not move them', async () => {
+        // The Notes section is drawn after an await (its own fetch, here a search for the rest of the typed text). The note's lines are re-read
+        // into the index at that moment, with a twin of the drawn line added above it; the drawn line still counts its twins on the read it was
+        // placed from.
+        const id = isId(64)
+        let armed = false
+        let searches = 0
+        const state = await ilRun({ showNotes: true }, null, {
+            searchNotes: () => {
+                if (armed && ++searches === 2){
+                    armed = false
+                    global.CockpitInlineTagIndex.offerBody(id, 88888, ['- [ ] @x undated', '- [ ] @x undated'].join('\n'))
+                }
+                return Object.values(state.notes).filter(item => !item.is_todo).map(isStrip)
+            },
+        }, [isItem(64, 'Undated', 0, '- [ ] @x undated')])
+        armed = true
+        await state.panelMessageHandler(['searchFilterChanged', '@x zzz'])
+        assert.ok(searches >= 2, 'precondition: the index changed between the placement and the Notes section')
+        assert.strictEqual(global.CockpitInlineTagIndex.inlineIndex().linesOf(id).length, 2, 'precondition: the index now holds two twins')
+        assert.deepStrictEqual(ilDrawn(state, id, 0).slice(1), [0, 1, [0]], 'drawn alone, as placed: no twins counted on the later read')
+    })
+
+    await test('inline tag lines (twins): a failed tick undoes only its own patch - a re-read that already shows the box ticked for another reason is left alone', async () => {
+        const state = await ilRun({ showInlineLines: true }, null, ilMobile)
+        const drawn = ilDrawn(state, isId(22), 2)
+        const before = state.notes[isId(22)].body
+        const ticked = before.replace(`- [ ] //${ilToday} @Slava alpha`, `- [x] //${ilToday} @Slava alpha`)
+        // While the write is out, the note is read again (the feed) and its fresh body has the box ticked - then the write fails.
+        state.onDataPut = async () => {
+            state.notes[isId(22)].body = before
+            global.CockpitInlineTagIndex.offerBody(isId(22), 55555, ticked)
+            throw new Error('offline')
+        }
+        await state.panelMessageHandler(['inlineLineChecked', isId(22), 2, true, ...drawn])
+        assert.strictEqual(global.CockpitInlineTagIndex.inlineIndex().linesOf(isId(22)).find(line => line.n === 2).box, 1, 'the re-read\'s box stands: it is not the patch')
+        // And the plain failure still puts its own patch back (the earlier check): the same line object the patch made.
+        const panelSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'panel', 'panel.ts'), 'utf8')
+        assert.ok(panelSource.includes('if (patched && inlineIndex().linesOf(noteID).indexOf(patched) >= 0){'), 'the undo is by identity')
     })
 
     await test('inline tag lines (editors): the "Inline tags" fieldset shows only while the setting is on, and its field is carried either way', async () => {

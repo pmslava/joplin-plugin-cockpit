@@ -288,9 +288,11 @@ export function renderInlineLinesHtml(noteId, lines, options?){
     }
     if (!room) return ""
     var syntax = inlineSyntax()
-    // The note's whole list in the index, for each drawn line's twins (twinOf): what a tick or a click carries back with the line's text.
-    var noteLines = inlineIndex().linesOf(noteId)
-    var drawn = lines.slice(0, room).map(line => renderInlineLineHtml(noteId, line, syntax, mobile, InlineLines.twinOf(noteLines, line))).join("")
+    // The note's whole list as the placement read it (options.noteLines), for each drawn line's twins (twinOf): what a tick or a click carries back
+    // with the line's text. A line that is not in that list was not placed from it, and gets no tick or click data at all: twins counted on
+    // another read of the note could name another line.
+    var noteLines = options && options.noteLines ? options.noteLines : inlineIndex().linesOf(noteId)
+    var drawn = lines.slice(0, room).map(line => renderInlineLineHtml(noteId, line, syntax, mobile, noteLines.indexOf(line) >= 0 ? InlineLines.twinOf(noteLines, line) : null)).join("")
     var rest = lines.length - Math.min(lines.length, INLINE_LINES_PER_ROW)
     var more = rest > 0 ? `
                     <p class="inline-lines-more">…and ${formatCount(rest)} more line${rest === 1 ? "" : "s"}</p>` : ""
@@ -314,9 +316,17 @@ function renderInlineLineHtml(noteId, line, syntax, mobile, twin){
         .map(piece => piece.kind ? `<span class="cockpit-itag cockpit-itag--${piece.kind}">${escapeHtml(piece.text)}</span>` : escapeHtml(piece.text))
         .join("")
     return `
-                    <div class="inline-line${done ? " -done" : ""}" data-line="${line.n}" data-text="${escapeHtml(line.text)}" data-rank="${twin.rank}" data-count="${twin.count}" onclick="onInlineLineClicked(event, '${noteId}', ${line.n})"${title}>${box}
+                    <div class="inline-line${done ? " -done" : ""}" data-line="${line.n}"${drawnData(line, twin)} onclick="onInlineLineClicked(event, '${noteId}', ${line.n})"${title}>${box}
                         <span class="inline-line-text">${text}</span>
                     </div>`
+}
+
+// The data a line's tick and click carry: its text, its twins and, when it has any, the twins' line numbers (data-twins="4,8"). Nothing for a line
+// whose twins could not be counted on the read it was placed from; the webview then posts nothing for it.
+function drawnData(line, twin){
+    if (!twin) return ""
+    var twins = twin.count > 1 ? ` data-twins="${twin.lines.join(",")}"` : ""
+    return ` data-text="${escapeHtml(line.text)}" data-rank="${twin.rank}" data-count="${twin.count}"${twins}`
 }
 
 // The footer of a render whose lines passed INLINE_LINES_PER_RENDER: drawn once, after the list and the Notes section.
@@ -693,15 +703,22 @@ abstract class BaseFormat {
         var lineIndex = inlineIndex()
         var items = []
         var records = new Map()
+        // The very list each candidate's lines were placed from, kept with the plan: the twins a drawn line carries are counted on it, never on a
+        // later read the index may have changed in between (the awaits of the same render).
+        var noteLines = new Map()
+        var linesOf = (id) => {
+            if (!noteLines.has(id)) noteLines.set(id, lineIndex.linesOf(id))
+            return noteLines.get(id)
+        }
         for (var todo of todos){
             records.set(todo.id, todo)
-            var occurrences = InlineLines.occurrencesOf(lineIndex.linesOf(todo.id), view)
+            var occurrences = InlineLines.occurrencesOf(linesOf(todo.id), view)
             if (occurrences.length) items.push({ id: todo.id, isTodo: true, occurrences: occurrences })
         }
         for (var note of ((this.viewState as any).inlineNotes || [])){
             if (records.has(note.id)) continue
             records.set(note.id, note)
-            var noteOccurrences = InlineLines.occurrencesOf(lineIndex.linesOf(note.id), view)
+            var noteOccurrences = InlineLines.occurrencesOf(linesOf(note.id), view)
             if (noteOccurrences.length) items.push({ id: note.id, isTodo: false, occurrences: noteOccurrences })
         }
         var dated = this.datedNoteSlots()
@@ -727,7 +744,7 @@ abstract class BaseFormat {
         }
         // Earliest first, as noteSlots gives its slots; a carrier at the same millisecond as a slot keeps its place after it (a stable sort).
         slots = slots.map((slot, at) => ({ slot: slot, at: at })).sort((first, second) => (first.slot.todo_due - second.slot.todo_due) || (first.at - second.at)).map(entry => entry.slot)
-        this.inlinePlan = { todoLines: todoLines, slots: slots, section: plan.section, records: records, prune: !!view.filter }
+        this.inlinePlan = { todoLines: todoLines, slots: slots, section: plan.section, records: records, prune: !!view.filter, noteLines: noteLines }
         return view.filter ? todos.filter(todo => plan.kept.has(`t${todo.id}`)) : todos.slice()
     }
 
@@ -739,7 +756,7 @@ abstract class BaseFormat {
     protected renderLinesOf(noteId, lines){
         if (!lines || !lines.length) return ""
         var viewState = this.viewState as any
-        return renderInlineLinesHtml(noteId, lines, { mobile: !!(viewState && viewState.isMobile), budget: viewState ? viewState.inlineDraw || null : null })
+        return renderInlineLinesHtml(noteId, lines, { mobile: !!(viewState && viewState.isMobile), budget: viewState ? viewState.inlineDraw || null : null, noteLines: this.inlinePlan ? this.inlinePlan.noteLines.get(noteId) : null })
     }
 
     // The label of a carrier: its title alone, since a time would be the pseudo-due's 23:59, which nobody wrote. The interval view refines it.
@@ -759,7 +776,7 @@ abstract class BaseFormat {
 
     public getInlineSection(){
         var plan = this.inlinePlan
-        return plan ? { lines: plan.section, records: plan.records, prune: plan.prune } : null
+        return plan ? { lines: plan.section, records: plan.records, prune: plan.prune, noteLines: plan.noteLines } : null
     }
 
     /** drawnTodoLimits / getDrawnTodoLimits (2.7.1) ************************************************************************************************
@@ -1826,12 +1843,12 @@ export function renderInlineNotesSection(fetched, inline, viewState){
         var lines = pending.get(note.id) || null
         pending.delete(note.id)
         if (inline.prune && !lines) continue
-        rows += renderNoteRowHtml(note, { mobile: mobile }) + renderInlineLinesHtml(note.id, lines, { mobile: mobile, budget: budget })
+        rows += renderNoteRowHtml(note, { mobile: mobile }) + renderInlineLinesHtml(note.id, lines, { mobile: mobile, budget: budget, noteLines: inline.noteLines ? inline.noteLines.get(note.id) : null })
     }
     pending.forEach((lines, id) => {
         var record = inline.records.get(id)
         if (!record) return
-        rows += renderNoteRowHtml(record, { mobile: mobile, carrier: true }) + renderInlineLinesHtml(id, lines, { mobile: mobile, budget: budget })
+        rows += renderNoteRowHtml(record, { mobile: mobile, carrier: true }) + renderInlineLinesHtml(id, lines, { mobile: mobile, budget: budget, noteLines: inline.noteLines ? inline.noteLines.get(id) : null })
     })
     var footerOnly = !!(fetched && fetched.footerOnly)
     if (!rows && !footerOnly) return ""

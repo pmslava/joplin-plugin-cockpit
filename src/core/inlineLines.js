@@ -34,8 +34,9 @@
  *   occurrencesOf(lines, view)      - [{ line, day }] the view draws, in line order then date order.                                               *
  *   visibleLines(lines, view)       - the lines with at least one occurrence, each once, in line order: "the note has lines in this view".         *
  *   sortLines(lines)                - a sorted copy.                                                                                               *
- *   twinOf(lines, line)             - { rank, count }: how many of the note's lines read the same and the same way as this one, and which of them  *
- *                                     it is, in line order - what a tick or a click carries so the host acts on the line the list drew.           *
+ *   twinOf(lines, line)             - { rank, count, lines }: how many of the note's lines read the same and the same way as this one, which of    *
+ *                                     them it is, and the line numbers of them all, in line order - what a tick or a click carries so the host   *
+ *                                     acts on the line the list drew.                                                                            *
  *   placeLines({ items, rows, headingOfDay, prune })                                                                                               *
  *       items  [{ id, isTodo, occurrences }]                                                                                                       *
  *       answer { hosted: Map rowKey -> lines, carriers: [{ id, isTodo, heading, day, lines }], section: Map id -> lines, kept: Set rowKey }        *
@@ -148,19 +149,25 @@
      * The line's TWINS: the note's lines (the index's whole list for the note, not only the visible ones) with the very same text and the same   *
      * "has a box" state - `count` of them, this one being the `rank`-th (0-based) in line order. The list draws a line with these beside its     *
      * text, and a tick or a click carries all three back, so the host finds the line the user SAW even after lines were added above it in the    *
-     * editor and the index re-read the note before the list repainted: the line number alone would then name whatever sits there now.           *
+     * editor and the index re-read the note before the list repainted: the line number alone would then name whatever sits there now. `lines` *
+     * are the twins' own line numbers when drawn, rising, so the editor's lookup can refuse twins that moved rather than guess by rank (twins at *
+     * Monday and Tuesday become Tuesday and Wednesday); a line without twins answers [its own n].                                              *
      ***********************************************************************************************************************************************/
     function twinOf(lines, line){
         var hasBox = function(each){ return each.box === 0 || each.box === 1 }
         var rank = 0
-        var count = 0
+        var numbers = []
         for (var index = 0; index < (lines || []).length; index++){
             var other = lines[index]
             if (!other || other.text !== line.text || hasBox(other) !== hasBox(line)) continue
-            count++
+            numbers.push(other.n)
             if (other.n < line.n) rank++
         }
-        return { rank: rank, count: Math.max(count, 1) }
+        if (numbers.indexOf(line.n) < 0){
+            numbers.push(line.n)
+        }
+        numbers.sort(function(first, second){ return first - second })
+        return { rank: rank, count: numbers.length, lines: numbers }
     }
 
     /** placeLines **********************************************************************************************************************************

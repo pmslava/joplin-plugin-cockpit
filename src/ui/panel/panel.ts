@@ -836,11 +836,12 @@ async function eventHandler(message){
     } else if (message[0] == 'inlineLineClicked'){
         // A click on an inline-tag line (2.12, brief section 9): the note opens, and on the desktop's Markdown editor at that very line - the line
         // the list drew, named by its text and its twins as well as its number (inlineLineFromMessage). A malformed message does nothing.
-        var clicked = inlineLineFromMessage(message[1], message[2], message[3], message[4], message[5])
+        var clicked = inlineLineFromMessage(message[1], message[2], message[3], message[4], message[5], message[6])
         if (!clicked) return
-        await openInlineLine(clicked.noteID, clicked.n, clicked.text, { rank: clicked.rank, count: clicked.count })
+        var clickedTwin = { rank: clicked.rank, count: clicked.count, lines: clicked.lines }
+        await openInlineLine(clicked.noteID, clicked.n, clicked.text, clickedTwin)
     } else if (message[0] == 'inlineLineChecked'){
-        var ticked = inlineLineFromMessage(message[1], message[2], message[4], message[5], message[6])
+        var ticked = inlineLineFromMessage(message[1], message[2], message[4], message[5], message[6], message[7])
         if (!ticked) return
         await applyInlineLineChecked(ticked, !!message[3])
     } else if (message[0] == 'renameNotebookClicked'){
@@ -1245,11 +1246,22 @@ var inlineTickChains = new Map<string, Promise<any>>()
  * The text and the twins are what the list DREW (renderInlineLineHtml, twinOf in inlineLines.js), so the editor's actions find the line the user   *
  * saw, not whatever sits at its number once lines were added above it. Anything else is null, and the action does nothing.                        *
  ***************************************************************************************************************************************************/
-function inlineLineFromMessage(noteID, n, text, rank, count){
+function inlineLineFromMessage(noteID, n, text, rank, count, twinLines?){
     var whole = (value) => typeof value === "number" && Number.isInteger(value) && value >= 0
     if (typeof noteID !== "string" || !noteID || !whole(n) || typeof text !== "string" || text.length > 400) return null
     if (!whole(rank) || !whole(count) || count < 1 || rank >= count) return null
-    return { noteID: noteID, n: n, text: text, rank: rank, count: count }
+    // The twins' line numbers as drawn (twinOf's `lines`): with twins, exactly `count` whole numbers rising, this line's at its rank; without,
+    // absent or this line's alone.
+    var lines = null
+    if (count > 1){
+        if (!Array.isArray(twinLines) || twinLines.length !== count || !twinLines.every(whole)) return null
+        if (twinLines.some((value, at) => at > 0 && value <= twinLines[at - 1]) || twinLines[rank] !== n) return null
+        lines = twinLines.slice()
+    } else {
+        if (twinLines !== undefined && !(Array.isArray(twinLines) && twinLines.length === 1 && twinLines[0] === n)) return null
+        lines = [n]
+    }
+    return { noteID: noteID, n: n, text: text, rank: rank, count: count, lines: lines }
 }
 
 // Whether the index's line at the drawn line's number is still that line: the same text and the same twins (twinOf). Only then is it patched early.
@@ -1266,10 +1278,14 @@ function applyInlineLineChecked(drawn, checked){
     // The box in the webview is already flipped. The index's line is patched to match at once - only while it is still the line drawn - so a
     // repaint that lands before this tick's own (the one after a previous tick of the note, still running) draws the box as the user left it,
     // not as it was. The tick's result corrects it when nothing was written.
-    var patched = false
+    // The patched line OBJECT is kept: the undo below recognises its own patch by identity, so a re-read that replaced the line - even with the
+    // box in that very state for another reason - is never undone.
+    var patched = null
     var line = indexHoldsDrawnLine(drawn)
     if (line && line.box !== (checked ? 1 : 0)){
-        try { patched = inlineIndex().patchBox(noteID, drawn.n, checked) } catch (error) { patched = false }
+        try {
+            if (inlineIndex().patchBox(noteID, drawn.n, checked)) patched = inlineIndex().linesOf(noteID).find(each => each.n === drawn.n) || null
+        } catch (error) { patched = null }
     }
     var previous = inlineTickChains.get(noteID) || Promise.resolve()
     var run = () => tickInlineLine(drawn, checked, patched)
@@ -1284,7 +1300,8 @@ async function tickInlineLine(drawn, checked, patched){
     var noteID = drawn.noteID
     var result: any = null
     try {
-        result = await setInlineLineChecked(noteID, drawn.n, checked, drawn.text, { rank: drawn.rank, count: drawn.count })
+        var twin = { rank: drawn.rank, count: drawn.count, lines: drawn.lines }
+        result = await setInlineLineChecked(noteID, drawn.n, checked, drawn.text, twin)
     } catch (error) {
         console.error("Cockpit: could not set the inline line's box", error)
         result = { ok: false, reason: "failed" }
@@ -1300,11 +1317,8 @@ async function tickInlineLine(drawn, checked, patched){
     }
     // Nothing was written. The early patch goes back (unless a re-read already replaced the line), and the repaint is forced past the equality
     // guard: the markup it draws can equal the last one painted while the box in the webview still shows the user's click.
-    if (patched){
-        var stillPatched = inlineIndex().linesOf(noteID).find(each => each.n === drawn.n && each.text === drawn.text)
-        if (stillPatched && stillPatched.box === (checked ? 1 : 0)){
-            try { inlineIndex().patchBox(noteID, drawn.n, !checked) } catch (error) {}
-        }
+    if (patched && inlineIndex().linesOf(noteID).indexOf(patched) >= 0){
+        try { inlineIndex().patchBox(noteID, drawn.n, !checked) } catch (error) {}
     }
     notifyPanel(result && result.reason === "line-changed" ? "That line has changed in the note" : "Could not change that line in the note")
     lastRenderedHtml = null

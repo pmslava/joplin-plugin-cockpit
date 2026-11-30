@@ -2500,21 +2500,27 @@ async function onInlineLinesToggled(){
  ***************************************************************************************************************************************************/
 function onInlineLineClicked(event, noteID, n){
     if (event && event.target && event.target.classList && event.target.classList.contains('inline-line-box')) return
-    var drawn = inlineLineDrawn(event && (event.currentTarget || event.target))
-    void webviewApi.postMessage(['inlineLineClicked', String(noteID || ''), Number(n), drawn.text, drawn.rank, drawn.count])
+    var drawn = inlineLineDrawn(event && (event.currentTarget || event.target), n)
+    if (!drawn) return
+    void webviewApi.postMessage(['inlineLineClicked', String(noteID || ''), Number(n), drawn.text, drawn.rank, drawn.count, drawn.lines])
 }
 
 function onInlineLineChecked(noteID, n, checked, box){
-    var drawn = inlineLineDrawn(box)
-    void webviewApi.postMessage(['inlineLineChecked', String(noteID || ''), Number(n), !!checked, drawn.text, drawn.rank, drawn.count])
+    var drawn = inlineLineDrawn(box, n)
+    if (!drawn) return
+    void webviewApi.postMessage(['inlineLineChecked', String(noteID || ''), Number(n), !!checked, drawn.text, drawn.rank, drawn.count, drawn.lines])
 }
 
 // What the list drew for a line (renderInlineLineHtml in formats.ts): its text exactly as the index held it and its twins, read off the line's
 // own data attributes - never rebuilt from the chips' text - so the host acts on the line the user saw (see twinOf in inlineLines.js).
-function inlineLineDrawn(element){
+// The twins' line numbers ride as data-twins="4,8" only when there are twins; a line without them names itself. A line drawn without its data
+// (its twins could not be counted, see renderInlineLinesHtml) answers null and nothing is posted.
+function inlineLineDrawn(element, n){
     var line = element && element.closest ? element.closest('.inline-line') : null
     var data = (line && line.dataset) || {}
-    return { text: String(data.text == null ? '' : data.text), rank: Number(data.rank) || 0, count: Number(data.count) || 1 }
+    if (data.text == null) return null
+    var lines = data.twins ? String(data.twins).split(',').map(Number) : [Number(n)]
+    return { text: String(data.text), rank: Number(data.rank) || 0, count: Number(data.count) || 1, lines: lines }
 }
 
 /** Custom dropdowns ********************************************************************************************************************************
