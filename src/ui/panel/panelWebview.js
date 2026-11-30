@@ -2815,7 +2815,10 @@ function tokenAtCaret(value, caret){
         var bareTail = /^\S*/.exec(after)
         return { kind: bare[2], partial: bare[3], hasQuote: false, start: bare.index + bare[1].length, end: caret + (bareTail ? bareTail[0].length : 0) }
     }
-    if (readSearchData().inlineTags) return window.SearchTokens.inlineTokenAt(value, caret)
+    // The pure rule is asked FIRST and the island only when it found a word: reading the island parses every tag and notebook it holds, and with
+    // the feature off a keystroke that is no @ + # from: to: box: word must cost what it cost before 2.12 - nothing.
+    var inline = window.SearchTokens.inlineTokenAt(value, caret)
+    if (inline && readSearchData().inlineTags) return inline
     return null
 }
 
