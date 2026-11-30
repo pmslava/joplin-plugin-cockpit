@@ -15,7 +15,8 @@ import { applyLocalCreate, applyLocalRemoval, applyLocalWrite, isReady as isStor
 import { getSyncStatus } from "../../core/syncStatus";
 import { createProfile, getAllProfiles, getProfile, updateProfile } from "../../core/database";
 import { getEditorInitial, openDeleteDialog, openEditor } from "../editor/editor";
-import { TODO_DRAW_BUDGET, TODO_SECTION_BATCH, checkboxFilterActive, completedSwitches, escapeHtml, fetchSectionNotes, getFormatter, inlineLinesMatching, isCalendarFormat, notesOnDates, renderCheckboxScanLine, renderInlineTagScanLine, renderNotesSection, renderOutsideResultsSection, renderRevealedNoteSection, stepCalendarAnchor } from "../../core/formats";
+import { INLINE_LINES_PER_RENDER, TODO_DRAW_BUDGET, TODO_SECTION_BATCH, checkboxFilterActive, completedSwitches, escapeHtml, fetchInlineNotes, fetchSectionNotes, getFormatter, inlineLinesMatching, inlineViewFor, isCalendarFormat, notesOnDates, renderCheckboxScanLine, renderInlineLinesCapFooter, renderInlineNotesSection, renderInlineTagScanLine, renderNotesSection, renderOutsideResultsSection, renderRevealedNoteSection, stepCalendarAnchor } from "../../core/formats";
+import { openInlineLine, setInlineLineChecked } from "../../core/inlineLineActions";
 import { inlineIndex, inlineIndexPending, inlineSyntax, isInlineTagsEnabled, setInlineViewProbe } from "../../core/inlineTagIndex";
 import { toISODate, fromISODate } from "../../core/calendar";
 import { forgetCurrentProfileID, getCreateButtonClickRoute, getCreateButtonRightClickRoute, getCurrentProfileID, getCustomCss, getDayStartTime, setCurrentProfileID, gestureTraceAvailable, gestureTraceSettingKey, isNewTodoDueOnSelectedDay } from "../../core/settings";
@@ -249,12 +250,25 @@ export function getPanelInlineFilter(){
 }
 
 /** panelViewUsesInlineData (2.12) ******************************************************************************************************************
- * Whether the panel's current view draws from the inline-tag index: today, while an inline term is typed. The index asks it (through the probe it  *
- * is handed in setupPanel) to decide whether a change of its lines needs a render, and the panel to decide whether to show the "Reading inline     *
- * tags" line. The List round widens it with the header button's dated lines (brief section 7: "the view uses inline data").                        *
+ * Whether the panel's current view draws from the inline-tag index (brief section 7, "the view uses inline data"): an inline term is typed, or the *
+ * header button "Dated inline tag lines" is pressed. The index asks it (through the probe it is handed in setupPanel) to decide whether a change   *
+ * of its lines needs a render, and the panel to decide whether to show the "Reading inline tags" line.                                             *
  ***************************************************************************************************************************************************/
 export function panelViewUsesInlineData(): boolean {
-    return !!getPanelInlineFilter()
+    return !!getPanelInlineFilter() || inlineLinesPressed()
+}
+
+/** inlineLinesShown / inlineLinesPressed (2.12, brief section 8) ***********************************************************************************
+ * The header button "Dated inline tag lines": pressed, the lines with a //date are drawn on their days with nothing typed; released, none (a typed *
+ * inline filter draws its lines either way, decision 1). Header state exactly as a quick filter is - applied from the profile's showInlineLines by *
+ * applyProfileHeaderState, kept in headerBaseline, compared by headerDiffersFromProfile, written by "Save view into", seeded into a new profile -   *
+ * and a press changes the view, not the profile. The button exists only while the Inline tags setting is on; with it off the value is held (a     *
+ * profile switch still applies it) but pressed is false, so nothing draws, nothing marks the profile and the header has no button.                *
+ ***************************************************************************************************************************************************/
+var inlineLinesShown = false
+
+function inlineLinesPressed(): boolean {
+    return isInlineTagsEnabled() && inlineLinesShown
 }
 
 /** inlineTagSuggestions (2.12) *********************************************************************************************************************
@@ -565,6 +579,8 @@ async function applyProfileHeaderState(profile){
     sortField = sortFieldCycle.includes(profile.sortField) ? profile.sortField : "title"
     sortDirection = profile.sortDirection === "desc" ? "desc" : "asc"
     quickFilters = profileQuickFilters(profile)
+    inlineLinesShown = !!profile.showInlineLines
+    inlineLinesBaseline = inlineLinesShown
     // What was just applied - the RESOLVED notebook included - is the view the picker's name stands for.
     headerBaseline = { notebook: notebookFilter, search: searchFilter.trim(), sortField: sortField, sortDirection: sortDirection, filters: { ...quickFilters } }
 }
@@ -586,6 +602,8 @@ async function applyProfileHeaderState(profile){
  * (applyHeaderIfCurrentProfileChanged), so the view and its mark stay as they were.                                                                *
  ***************************************************************************************************************************************************/
 var headerBaseline = { notebook: "", search: "", sortField: "title", sortDirection: "asc", filters: { ...quickFilters } }
+// The inline-lines button's part of the baseline (2.12), beside it: the state applyProfileHeaderState applied with the rest.
+var inlineLinesBaseline = false
 
 function headerDiffersFromProfile(){
     return notebookFilter !== headerBaseline.notebook
@@ -593,6 +611,8 @@ function headerDiffersFromProfile(){
         || sortField !== headerBaseline.sortField
         || sortDirection !== headerBaseline.sortDirection
         || QUICK_FILTERS.some(filter => quickFilters[filter.name] !== headerBaseline.filters[filter.name])
+        // The inline-lines button (2.12) counts only while it exists, so with the setting off the mark is what it was before it.
+        || (isInlineTagsEnabled() && inlineLinesShown !== inlineLinesBaseline)
 }
 
 /** applyHeaderIfCurrentProfileChanged (2.9) ********************************************************************************************************
@@ -624,7 +644,7 @@ async function saveViewIntoCurrentProfile(){
     var profileID = await getCurrentProfileID()
     var profile = await getProfile(profileID)
     if (!profile || !headerDiffersFromProfile()) return
-    await updateProfile(profileID, { ...profile, notebook: notebookFilter, panelSearch: searchFilter.trim(), sortField: sortField, sortDirection: sortDirection, ...quickFilterProfileFields(profile) })
+    await updateProfile(profileID, { ...profile, notebook: notebookFilter, panelSearch: searchFilter.trim(), sortField: sortField, sortDirection: sortDirection, ...quickFilterProfileFields(profile), showInlineLines: inlineLinesShown })
     await applyProfileHeaderState(await getProfile(profileID))
     lastRenderedHtml = null
     await refreshPanelFastThenFill()
@@ -655,6 +675,8 @@ async function profileSeedFromCurrentView(){
     seed.sortField = sortField
     seed.sortDirection = sortDirection
     Object.assign(seed, quickFilterProfileFields(seed))
+    // The inline-lines button (2.12): the view's state, as the quick filters' (with the setting off it is the profile's own, untouched).
+    seed.showInlineLines = inlineLinesShown
     return seed
 }
 
@@ -802,6 +824,18 @@ async function eventHandler(message){
         quickFilters = { ...quickFilters, [toggledFilter]: !quickFilters[toggledFilter] }
         lastScrollTop = 0
         await refreshPanelFastThenFill()
+    } else if (message[0] == 'inlineLinesToggled'){
+        // The header button "Dated inline tag lines" (2.12, brief section 8), handled as a quick filter's press: the session value flips, the view
+        // starts at the top and paints at once. A press that arrives while the setting is off (a stale header) changes nothing.
+        if (!isInlineTagsEnabled()) return
+        inlineLinesShown = !inlineLinesShown
+        lastScrollTop = 0
+        await refreshPanelFastThenFill()
+    } else if (message[0] == 'inlineLineClicked'){
+        // A click on an inline-tag line (2.12, brief section 9): the note opens, and on the desktop's Markdown editor at that very line.
+        await openInlineLine(String(message[1] || ""), Number(message[2]))
+    } else if (message[0] == 'inlineLineChecked'){
+        await applyInlineLineChecked(String(message[1] || ""), Number(message[2]), !!message[3])
     } else if (message[0] == 'renameNotebookClicked'){
         await runNotebookAction('rename', String(message[1] || ""))
     } else if (message[0] == 'moveNotebookClicked'){
@@ -1184,6 +1218,53 @@ async function applyTodoChecked(todoID, checked){
     scheduleOverview()
 }
 
+/** applyInlineLineChecked (2.12, brief section 9 "Tick") *******************************************************************************************
+ * A tick on an inline-tag line's box in the list: the box in the note is SET to the state the webview's box now shows (setInlineLineChecked in      *
+ * core/inlineLineActions.ts: the open Markdown editor when the note is in it, the data API otherwise), and the list follows the result. The box in  *
+ * the webview is already flipped, so each repaint below draws what is on screen and nothing flickers:                                              *
+ *   - through the editor: the index's line was patched before the answer came back, so the repaint is immediate, from the index, with no read.     *
+ *   - through the data API: the body was written with the own-write bracket and the index re-parsed it, so the panel paints as its own writes do -  *
+ *     showOwnWrite on the store path (the ring of the note changes too), a fast paint and a fill off it.                                           *
+ *   - the line is not in the note any more (moved out, retyped, its box gone): nothing was written, the note was read into the index again, and the *
+ *     list repaints without the stale line and says so in the panel's toast. A write that failed repaints the truth and says that.                 *
+ * Two ticks on lines of ONE note never write at once: each is chained behind the previous one of that note (inlineTickChains), so the second reads  *
+ * the body the first wrote rather than both writing a body read before either. Ticks on different notes do not wait for each other.               *
+ ***************************************************************************************************************************************************/
+var inlineTickChains = new Map<string, Promise<any>>()
+
+function applyInlineLineChecked(noteID, n, checked){
+    if (!noteID || !Number.isInteger(n) || n < 0) return Promise.resolve()
+    var previous = inlineTickChains.get(noteID) || Promise.resolve()
+    var run = () => tickInlineLine(noteID, n, checked)
+    var next = previous.then(run, run)
+    inlineTickChains.set(noteID, next)
+    var forget = () => { if (inlineTickChains.get(noteID) === next) inlineTickChains.delete(noteID) }
+    next.then(forget, forget)
+    return next
+}
+
+async function tickInlineLine(noteID, n, checked){
+    var result: any = null
+    try {
+        result = await setInlineLineChecked(noteID, n, checked)
+    } catch (error) {
+        console.error("Cockpit: could not set the inline line's box", error)
+        result = { ok: false, reason: "failed" }
+    }
+    if (result && result.ok && result.via === "editor"){
+        await refreshPanelData({ fast: true })
+        return result
+    }
+    if (result && result.ok){
+        if (result.written && result.storePath && await showOwnWrite([noteID])) return result
+        await refreshPanelFastThenFill()
+        return result
+    }
+    notifyPanel(result && result.reason === "line-changed" ? "That line has changed in the note" : "Could not change that line in the note")
+    await refreshPanelFastThenFill()
+    return result
+}
+
 /** completedBucketOf *******************************************************************************************************************************
  * Which completed-period switch governs a to-do (mirrors BaseFormat.getCompletedBucket), used to decide whether a completed to-do is visible in the   *
  * active view when evaluating an optimistic insert locally. Its answer names a key of completedSwitches' answer (formats.ts).                      *
@@ -1236,7 +1317,7 @@ function noteMatchesView(record, profile, notebooks, excludedSet, filter, viewFi
     // An inline filter typed (2.12): the note must hold a line the filter accepts, as the index knows it. A note the index has not read holds no
     // line here, so it answers false - no entry puts it on screen unjudged - and the store's render brings it in once it has been read.
     var inlineFilter = getPanelInlineFilter()
-    if (inlineFilter && !inlineLinesMatching(record.id, inlineFilter).length) return false
+    if (inlineFilter && !inlineLinesMatching(record.id, inlineViewFor(profile, { inlineFilter: inlineFilter, quickFilters: viewFilters })).length) return false
     if (record.is_todo){
         if ((!record.todo_due || record.todo_due <= 0) && !profile.showNoDue) return false
         if (record.todo_completed && record.todo_completed > 0) return !!completedSwitches(profile, viewFilters)[completedBucketOf(record)]
@@ -1798,7 +1879,7 @@ async function renderPanelData(options?){
     // The typed search as this render reads it (2.12, searchParts): searchFilter is what the fetches send to Joplin - the rest, which is the typed
     // text itself while inline tags are off or none is typed - and inlineFilter the inline terms the formats narrow the rows by (null for none).
     var viewSearch = searchParts()
-    var panelViewState = { ...calendarViewState, notebookFilter: viewNotebookFilter, searchFilter: viewSearch.rest, inlineFilter: viewSearch.filter, sort: { field: sortField, direction: sortDirection }, fastCheckboxCounts: fast, fillCounts: fillCounts, priorityStart: estimateFirstVisibleIndex(), optimistic: optimistic, isMobile: mobile, keepMistypedRows: !locallyEvaluable, notesLimit: notesLimit, todoLimits: new Map(todoSectionLimits), todoBudget: todoDrawBudget, ringsChangedOnly: ringsChangedOnly, quickFilters: viewQuickFilters, checkboxScan: checkboxScan, scanIsCurrent: checkboxScan ? scanIsCurrent : null, scanPass: checkboxScan ? scanPass : null }
+    var panelViewState = { ...calendarViewState, notebookFilter: viewNotebookFilter, searchFilter: viewSearch.rest, inlineFilter: viewSearch.filter, inlineDated: inlineLinesPressed(), sort: { field: sortField, direction: sortDirection }, fastCheckboxCounts: fast, fillCounts: fillCounts, priorityStart: estimateFirstVisibleIndex(), optimistic: optimistic, isMobile: mobile, keepMistypedRows: !locallyEvaluable, notesLimit: notesLimit, todoLimits: new Map(todoSectionLimits), todoBudget: todoDrawBudget, ringsChangedOnly: ringsChangedOnly, quickFilters: viewQuickFilters, checkboxScan: checkboxScan, scanIsCurrent: checkboxScan ? scanIsCurrent : null, scanPass: checkboxScan ? scanPass : null }
     // The selected-day setting (2.11) makes the list and week views' day headings select a day on a click; the formats read it from here.
     ;(panelViewState as any).selectableDays = await isNewTodoDueOnSelectedDay()
     // Notes on dates (2.11): a profile that shows its notes on the day they were created or last updated (notesOnDates) has the Notes section's
@@ -1809,18 +1890,34 @@ async function renderPanelData(options?){
     // (a step the user takes mid-render belongs to the next render). null for the other formats.
     var datedRange = notesOnDates(profile) ? drawnRange(profile, panelViewState.anchor) : null
     var datedNotes = notesOnDates(profile) ? await fetchSectionNotes(profile, panelViewState, datedRange) : null
-    var formatter = getFormatter(profile, 'html', datedNotes ? { ...panelViewState, datedNotes: datedNotes } : panelViewState)
+    // Inline-tag lines (2.12, brief section 7): when the view draws them (an inline filter typed, or the header button pressed), the notes that
+    // bring their lines along are read once (fetchInlineNotes) and handed to the formatter, which places every line under a row or a carrier;
+    // the lines it could hang under no row go to the Notes section below. One budget counts the lines of the whole render (inlineDraw).
+    // Without such a view none of this exists and the render is the one it was.
+    var inlineView = inlineViewFor(profile, panelViewState)
+    var inlineNotes = inlineView ? await fetchInlineNotes(profile, panelViewState) : null
+    var inlineDraw = inlineView ? { left: INLINE_LINES_PER_RENDER, cut: 0 } : null
+    var formatterState: any = datedNotes ? { ...panelViewState, datedNotes: datedNotes } : panelViewState
+    if (inlineView) formatterState = { ...formatterState, inlineNotes: inlineNotes ? inlineNotes.notes : [], inlineDraw: inlineDraw }
+    var formatter = getFormatter(profile, 'html', formatterState)
     var todosHtml = await formatter.renderHtml()
     var notesHtml = ""
+    var inlineSection = inlineView ? formatter.getInlineSection() : null
     if (profile.showNotes && !datedNotes){
-        notesHtml = await renderNotesSection(profile, panelViewState)
+        notesHtml = await renderNotesSection(profile, inlineSection ? { ...panelViewState, inlineSection: inlineSection, inlineDraw: inlineDraw } : panelViewState)
+        todosHtml = profile.notesPosition === "before" ? notesHtml + todosHtml : todosHtml + notesHtml
+    } else if (inlineSection && inlineSection.lines.size){
+        // No Notes section of the profile's own (notes hidden, or drawn on their days): one for the carriers of the notes whose lines found no row.
+        notesHtml = renderInlineNotesSection(null, inlineSection, { ...panelViewState, inlineDraw: inlineDraw })
         todosHtml = profile.notesPosition === "before" ? notesHtml + todosHtml : todosHtml + notesHtml
     }
+    // More lines than one render draws: said once, after the list and the Notes section.
+    if (inlineDraw && inlineDraw.cut > 0) todosHtml += renderInlineLinesCapFooter()
     // While the scan has rows left to read, one line above the list says how many are still being read (they are left out until they are).
     if (checkboxScan && checkboxScan.unread) todosHtml = renderCheckboxScanLine(checkboxScan.unread) + todosHtml
     // Likewise while the inline-tag index still has notes to read (2.12) under a view that draws from it: the rows narrowed so far are what is
     // known, and the line says the rest is coming. The index's own render brings the rest in as it reads (brief section 5).
-    var inlinePending = viewSearch.filter ? inlineIndexPending() : 0
+    var inlinePending = inlineView ? inlineIndexPending() : 0
     if (inlinePending > 0) todosHtml = renderInlineTagScanLine(inlinePending) + todosHtml
     // Both of the view's lists have now consulted the overlay, so a suppress can be judged against the pair of
     // them and retired once neither returns the id (a single merge only ever sees half the answer). The profile's
@@ -1840,7 +1937,7 @@ async function renderPanelData(options?){
     // The peek searches what Joplin reads (2.12): the rest of the typed text, so a search of inline terms alone runs no peek at all, and an
     // index still reading is not an empty view yet, as a scan still reading is not.
     var outsideSearchText = String(viewSearch.rest || "").trim()
-    var filteredViewIsEmpty = formatter.getRenderedTodoCount() === 0 && notesHtml === "" && !formatter.drewDatedNotes() && !(checkboxScan && checkboxScan.unread) && !(inlinePending > 0)
+    var filteredViewIsEmpty = formatter.getRenderedTodoCount() === 0 && notesHtml === "" && !formatter.drewDatedNotes() && !formatter.drewInlineLines() && !(checkboxScan && checkboxScan.unread) && !(inlinePending > 0)
     if (outsideSearchText && filteredViewIsEmpty){
         todosHtml += await renderOutsideResultsSection(profile, panelViewState, outsideSearchText)
     }
@@ -2120,7 +2217,7 @@ async function getControlsHTML(currentProfileID){
         </section>
         <section id="filterRow">
             ${getNotebookDropdownHTML(notebooks)}
-            ${getQuickFiltersHTML()}
+            ${getQuickFiltersHTML()}${getInlineLinesButtonHTML()}
             ${syncButton}
         </section>
         <section id="searchRow">
@@ -2235,6 +2332,24 @@ function getQuickFiltersHTML(){
     }).join("")
     return `
         <div id="quickFilters" class="quick-filters" role="group" aria-label="Quick filters">${buttons}
+        </div>
+    `
+}
+
+/** getInlineLinesButtonHTML (2.12, brief section 8) ***********************************************************************************************
+ * The header button "Dated inline tag lines", in a pill of its own right after the quick-filter group (the group stays exactly its four buttons)   *
+ * and drawn by the same rules (.quick-filters / .quick-filter: aria-pressed, the two-line tooltip). Only while the Inline tags setting is on; ""    *
+ * otherwise, so the header of a panel without the feature is byte for byte what it was. A press posts inlineLinesToggled (onInlineLinesToggled).   *
+ ***************************************************************************************************************************************************/
+function getInlineLinesButtonHTML(){
+    if (!isInlineTagsEnabled()) return ""
+    var pressed = inlineLinesShown
+    var title = `Dated inline tag lines: ${pressed ? "shown" : "hidden"}&#10;Click to ${pressed ? "hide" : "show"} them`
+    return `
+        <div id="inlineLines" class="quick-filters" role="group" aria-label="Inline tags">
+                <button type="button" class="quick-filter" data-filter="inlineLines" aria-pressed="${pressed ? "true" : "false"}"
+                    aria-label="Dated inline tag lines" title="${title}"
+                    onclick="onInlineLinesToggled()">${icons["inlineTag"]}</button>
         </div>
     `
 }

@@ -7071,7 +7071,14 @@ async function main() {
         await isBuild(on)
         assert.strictEqual(isIsland(on).inlineTags, true, 'on: the island carries the flag')
         assert.strictEqual(isPlaceholder(on), 'Search... tag: notebook: title: @ + # from: to: box: — any:1 = OR', 'on: the placeholder names the terms')
+        // The List round (2.12) adds two more, both named by the switch: the header button "Dated inline tag lines" in its own pill after the quick
+        // filters (released, so nothing is drawn by it), and the chips' stylesheet with the box colour in the theme block.
+        const button = /\n {8}<div id="inlineLines" class="quick-filters" role="group" aria-label="Inline tags">[\s\S]*?<\/button>\n {8}<\/div>\n {4}/
+        assert.ok(button.test(isHtml(on)) && /data-filter="inlineLines" aria-pressed="false"/.test(isHtml(on)), 'on: the button, released')
+        const themeAdds = /;--cockpit-inline-box-color:var\(--cockpit-url-color, #2D6BDC\)\}\.cockpit-itag\{[^<]*/
+        assert.ok(themeAdds.test(isHtml(on)) && !themeAdds.test(quietOff) && !button.test(quietOff), 'on: the chips\' stylesheet; off: neither')
         const plain = (html) => html.replace(',"inlineTags":true', '').replace('title: @ + # from: to: box: —', 'title: —').replace(/data-render-nonce="\d+"/, '')
+            .replace(button, '').replace(themeAdds, '}')
         assert.strictEqual(plain(isHtml(on)), plain(quietOff), 'everything else is byte for byte what the switch off draws')
         // The cache keys: a component is added only for a filter, and with the switch off there is never a filter.
         const panelSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'panel', 'panel.ts'), 'utf8')
@@ -11028,6 +11035,474 @@ async function main() {
             assert.ok([...html.matchAll(/data-note-id="([^"]+)"/g)].some(match => nrFreshIds.has(match[1])), 'every paint holds this week\'s')
         }
         assert.strictEqual(nrFreshDrawn(), 1001, 'and the last one all of them')
+    })
+
+    // ============================================================ inline tag lines (2.12): the lines in the list and the header button
+    // The owner: "Inline tag lines should be shown only if filters for inline tags were typed in Cockpit search field. Or if //duedate - show the
+    // name of note/todo in this day and this line under it. So it might be the same note on several days if it has inline date tags for several
+    // days. Especially I want to see overdue inline tags with their notes/todos in the OVERDUE part of the list." And: "One more button in the
+    // buttons row to show or not show inline tags ... State of this button should be part of profile settings." The two rules - which lines a
+    // view draws, and under which row each goes - are the pure src/core/inlineLines.js, tabled first; then the rendered panel through the real
+    // bundle (the index filled by offerBody, as the inline search checks above fill it), the header button and its profile chain, the two
+    // editors, the click and the tick, and the webview's machinery, which must pass the new elements by.
+    const InlineLines = require('../src/core/inlineLines.js')
+    const ilDay = (offset) => isoDayOf(Date.now() + offset * 86400000)
+    const ilToday = ilDay(0)
+    const ilStable = () => isoDayOf(Date.now()) === ilToday
+    const ilLine = (n, text, extra) => Object.assign({ n, text, tags: [], labels: [], dates: [], box: -1 }, extra || {})
+    const ilAll = { past: true, today: true, future: true, nodue: true }
+    const ilNone = { past: false, today: false, future: false, nodue: false }
+    const ilFilter = (extra) => Object.assign({ tags: [], from: null, to: null, box: -1, any: false }, extra || {})
+    const ilShape = (occurrences) => occurrences.map(o => `${o.line.n}@${o.day || '-'}`)
+
+    await test('inline tag lines (visible): no filter and the button released draw nothing; pressed, the dated lines on each of their days', () => {
+        const lines = [
+            ilLine(0, 'open past', { box: 0, dates: ['2026-11-20'] }),
+            ilLine(1, 'plain past', { dates: ['2026-11-20'] }),
+            ilLine(2, 'plain today', { dates: ['2026-11-30'] }),
+            ilLine(3, 'plain future', { dates: ['2026-12-05'] }),
+            ilLine(4, 'two days', { box: 0, dates: ['2026-12-01', '2026-11-29'] }),
+            ilLine(5, 'no date', { box: 0, tags: ['@slava'] }),
+        ]
+        const today = '2026-11-30'
+        assert.deepStrictEqual(InlineLines.occurrencesOf(lines, null), [], 'no view: nothing')
+        assert.deepStrictEqual(InlineLines.occurrencesOf(lines, { filter: null, dated: false, switches: ilAll, today }), [], 'released and nothing typed: nothing')
+        assert.deepStrictEqual(ilShape(InlineLines.occurrencesOf(lines, { filter: null, dated: true, switches: ilAll, today })),
+            ['0@2026-11-20', '2@2026-11-30', '3@2026-12-05', '4@2026-11-29', '4@2026-12-01'],
+            'pressed: an open box on a past day is overdue and drawn, a line without a box only today or later (decision 5), a line with two dates twice, an undated line never')
+        assert.strictEqual(InlineLines.bucketOf(null, today), 'nodue')
+        assert.deepStrictEqual(['2026-11-29', today, '2026-12-01'].map(day => InlineLines.bucketOf(day, today)), ['past', 'today', 'future'])
+    })
+
+    await test('inline tag lines (visible): a ticked line follows the completed switch of its day\'s bucket, and a typed box: decides alone', () => {
+        const today = '2026-11-30'
+        const lines = [
+            ilLine(0, 'done past', { box: 1, dates: ['2026-11-20'], tags: ['@a'] }),
+            ilLine(1, 'done today', { box: 1, dates: [today], tags: ['@a'] }),
+            ilLine(2, 'done undated', { box: 1, tags: ['@a'] }),
+            ilLine(3, 'open undated', { box: 0, tags: ['@a'] }),
+        ]
+        const at = ilFilter({ tags: [{ key: '@a', neg: false }] })
+        const shape = (filter, dated, switches) => ilShape(InlineLines.occurrencesOf(lines, { filter, dated, switches, today }))
+        assert.deepStrictEqual(shape(null, true, ilAll), ['0@2026-11-20', '1@2026-11-30'], 'pressed, every switch on: the ticked dated lines')
+        assert.deepStrictEqual(shape(null, true, { ...ilAll, past: false }), ['1@2026-11-30'], 'the past switch off: the past one goes')
+        assert.deepStrictEqual(shape(at, false, ilAll), ['0@2026-11-20', '1@2026-11-30', '2@-', '3@-'], 'typed: every matching line, the undated ones on no day')
+        assert.deepStrictEqual(shape(at, false, ilNone), ['3@-'], 'typed, the completed button released: only the open line')
+        assert.deepStrictEqual(shape(at, true, ilNone), ['3@-'], 'and the button plays no part under a filter')
+        assert.deepStrictEqual(shape(ilFilter({ ...at, box: 1 }), false, ilNone), ['0@2026-11-20', '1@2026-11-30', '2@-'], 'box:1 typed: the ticked ones, whatever the switches')
+        const ranged = ilFilter({ from: '2026-11-30', to: '2026-12-31' })
+        assert.deepStrictEqual(ilShape(InlineLines.occurrencesOf([ilLine(0, 'x', { box: 0, dates: ['2026-11-01', '2026-12-02'] })], { filter: ranged, dated: false, switches: ilAll, today })),
+            ['0@2026-12-02'], 'from:/to: typed: only the days inside them')
+        assert.deepStrictEqual(InlineLines.visibleLines([...lines, lines[3]], { filter: at, dated: false, switches: ilNone, today }).map(line => line.n), [3], 'visibleLines: each line once')
+    })
+
+    await test('inline tag lines (sorting): alphabetical by the text - case and accents ignored, numbers by value, the note\'s order on a tie', () => {
+        const sorted = InlineLines.sortLines([ilLine(4, 'beta'), ilLine(1, 'Alpha 10'), ilLine(2, 'alpha 9'), ilLine(3, 'Beta'), ilLine(0, 'Élan')])
+        assert.deepStrictEqual(sorted.map(line => line.n), [2, 1, 3, 4, 0])
+    })
+
+    await test('inline tag lines (placement): a row of the day hosts its lines, another day gets a carrier, three dates three days, undated under the first row, a note without a row to the Notes section', () => {
+        const occ = (n, ...days) => days.map(day => ({ line: ilLine(n, 'line ' + n), day }))
+        const headingOfDay = (day) => day < '2026-11-30' ? 'Overdue' : day === '2026-11-30' ? 'Today' : day === '2026-12-01' ? 'Tomorrow' : 'Later'
+        const rows = [
+            { key: 'tT', id: 'T', heading: 'Today' },
+            { key: 's0', id: 'N', heading: 'Tomorrow' },
+            { key: 's1', id: 'N', heading: 'Later' },
+        ]
+        const items = [
+            { id: 'T', isTodo: true, occurrences: [...occ(0, '2026-11-30'), ...occ(1, '2026-11-20', '2026-11-30', '2026-12-01'), ...occ(2, null)] },
+            { id: 'N', isTodo: false, occurrences: [...occ(3, '2026-12-01'), ...occ(4, null)] },
+            { id: 'M', isTodo: false, occurrences: [...occ(5, null), ...occ(6, '2026-11-29'), ...occ(7, '2026-11-25')] },
+        ]
+        const plan = InlineLines.placeLines({ items, rows, headingOfDay, prune: false })
+        const ns = lines => (lines || []).map(line => line.n)
+        assert.deepStrictEqual(ns(plan.hosted.get('tT')), [0, 1, 2], 'the to-do due today hosts its today lines and its undated one, each once')
+        assert.deepStrictEqual(plan.carriers.map(c => `${c.id}:${c.heading}:${c.day}:${ns(c.lines)}:${c.isTodo}`),
+            ['T:Overdue:2026-11-20:1:true', 'T:Tomorrow:2026-12-01:1:true', 'M:Overdue:2026-11-25:6,7:false'],
+            'a line on three days: hosted today, a carrier on each other day; one carrier per note and group, at its earliest day')
+        assert.deepStrictEqual([ns(plan.hosted.get('s0')), ns(plan.hosted.get('s1'))], [[3, 4], []], 'a note\'s first slot of the day hosts; its undated line goes under its first row')
+        assert.deepStrictEqual([...plan.section.keys()], ['M'], 'a note with no row: its undated lines go to the Notes section')
+        assert.deepStrictEqual([...plan.kept].sort(), ['s0', 's1', 'tT'], 'no filter: every row kept')
+        const pruned = InlineLines.placeLines({ items, rows, headingOfDay, prune: true })
+        assert.deepStrictEqual([...pruned.kept].sort(), ['s0', 'tT'], 'under a filter a row that hosts nothing is not drawn')
+        const basic = InlineLines.placeLines({ items, rows: [{ key: 'tT', id: 'T', heading: '' }], headingOfDay: null, prune: false })
+        assert.deepStrictEqual([ns(basic.hosted.get('tT')), basic.carriers.length, ns(basic.section.get('N'))], [[0, 1, 2], 0, [3, 4]], 'Basic: no days - all under the row, no carrier')
+    })
+
+    // The rendered panel. Report is a to-do due today with an overdue line, a line for today, a ticked line for today, a past line without a box
+    // and an undated one; Meeting a note with lines for today and tomorrow; Later a to-do due in five days with a line for today; Plain a note.
+    const ilY = ilDay(-1)
+    const ilTM = ilDay(1)
+    const ilNoon = (() => { const d = new Date(); d.setHours(12, 0, 0, 0); return d.getTime() })()
+    const ilItems = () => [
+        isItem(21, 'Report', 1, [`- [ ] //${ilY} @Slava overdue task`, `- [ ] //${ilToday} @Slava today task`, `- [x] //${ilToday} done today`, `//${ilY} past plain line`, '@Slava undated line'].join('\n'), { todo_due: ilNoon }),
+        isItem(22, 'Meeting', 0, [`- [ ] //${ilTM} @Bob prepare`, `- [ ] //${ilToday} @Slava zeta call`, `- [ ] //${ilToday} @Slava alpha call`].join('\n'), { user_updated_time: 9000 }),
+        isItem(23, 'Later', 1, `- [ ] //${ilToday} +AB moved here`, { todo_due: ilNoon + 5 * 86400000 }),
+        isItem(24, 'Plain', 0, 'nothing here'),
+    ]
+    const ilProfile = (extra) => ({ ...baseProfile, id: 1, name: 'Lab', sortOrder: 0, noteID: '', showNotes: true, notesPosition: 'after', ...(extra || {}) })
+    const ilProfiles = (lab, other) => JSON.stringify({ nextID: 3, profiles: [ilProfile(lab), { ...ilProfile(other), id: 2, name: 'Other', sortOrder: 1 }] })
+    const ilRun = async (lab, settings, extra, items) => {
+        const state = await isRun(extra || null, Object.assign({ profileData: ilProfiles(lab) }, settings || {}), items || ilItems())
+        const index = global.CockpitInlineTagIndex
+        for (const item of Object.values(state.notes)) index.offerBody(item.id, item.user_updated_time, item.body)
+        await isBuild(state)
+        await state.panelMessageHandler(['searchFilterChanged', ''])
+        return state
+    }
+    const ilList = (state) => { const html = isHtml(state); return html.slice(html.indexOf('class="todos"')).replace(/ data-scroll-top="[^"]*"/, '').replace(/ data-render-nonce="[^"]*"/, '') }
+    // A host's lines in the order the panel sorts them (by the full text, the date tag included), as ilTexts reads them back.
+    const ilSorted = (...texts) => InlineLines.sortLines(texts.map((text, n) => ({ n, text }))).map(line => line.text.replace(/^\/\/\d{4}-\d{2}-\d{2} /, ''))
+    // The text of every line in a piece of markup, in order, tags and all.
+    const ilTexts = (html) => [...String(html).matchAll(/<span class="inline-line-text">([\s\S]*?)<\/span>\s*<\/div>/g)].map(m => m[1].replace(/<[^>]+>/g, '').replace(/^\/\/\d{4}-\d{2}-\d{2} /, ''))
+    // The rows of a group in order, each with the lines under it: [{ kind, title, lines }].
+    const ilRowsOf = (body) => {
+        const out = []
+        const parts = String(body).split(/(?=<div class="todo[ "])/)
+        for (const part of parts){
+            const head = /^<div class="todo([^"]*)" data-(todo|note)-id="([0-9a-f]{32})"([^>]*)>/.exec(part)
+            if (!head) continue
+            const title = (/<a class="todo-title"[^>]*>([^<]*)<\/a>/.exec(part) || [])[1]
+            out.push({ kind: head[1].includes('-carrier') ? (head[4].includes('data-is-todo="1"') ? 'todo-carrier' : 'carrier') : head[2], title, lines: ilTexts(part) })
+        }
+        return out
+    }
+    const ilGroups = (state) => Object.fromEntries(nodSegments(ilList(state)).map(segment => [segment.heading, ilRowsOf(segment.body)]))
+    const ilTitle = (row) => row.title.replace(/^.* - /, '')
+    const ilPress = (state) => state.panelMessageHandler(['inlineLinesToggled'])
+    const pickerShowsIl = (state) => {
+        const html = isHtml(state)
+        const menuAt = html.indexOf('<div class="dropdown-menu" id="profileMenu"')
+        const toggle = html.slice(html.lastIndexOf('<button type="button" class="dropdown-toggle"', menuAt), menuAt)
+        return ((toggle.match(/<span class="dropdown-toggle-label">([^<]*)<\/span>/) || [])[1] || '') + ((toggle.match(/<span class="dropdown-toggle-mark">([^<]*)<\/span>/) || [])[1] || '')
+    }
+
+    await test('inline tag lines (off): with the setting off a profile with the button stored pressed draws the ordinary list - no button, no line, no carrier', async () => {
+        const off = await ilRun({ showInlineLines: true }, { inlineTags: false })
+        assert.ok(!isHtml(off).includes('inline-line') && !isHtml(off).includes('-carrier') && !isHtml(off).includes('id="inlineLines"'), 'nothing of it')
+        await off.panelMessageHandler(['inlineLinesToggled'])
+        assert.ok(!isHtml(off).includes('inline-line'), 'a stale press changes nothing')
+        assert.strictEqual(pickerShowsIl(off), 'Lab', 'and marks nothing')
+    })
+
+    await test('inline tag lines (button): released, the ordinary list; pressed, the dated lines on their days - overdue under Overdue, the same note on two days, sorted, a past line without a box absent', async () => {
+        const state = await ilRun()
+        const quiet = ilList(state)
+        assert.ok(!quiet.includes('inline-line') && !quiet.includes('-carrier'), 'released: the list draws no line and no carrier')
+        await ilPress(state)
+        if (!ilStable()) return
+        const groups = ilGroups(state)
+        assert.deepStrictEqual(groups['Overdue'].map(row => [row.kind, ilTitle(row), row.lines]), [['todo-carrier', 'Report', ['@Slava overdue task']]],
+            'Overdue: the to-do\'s carrier, with the open line of yesterday; the line without a box is not there')
+        const today = groups['Today'].map(row => [row.kind, ilTitle(row), row.lines])
+        assert.deepStrictEqual(today.find(row => row[1] === 'Report'), ['todo', 'Report', ilSorted(`//${ilToday} @Slava today task`, `//${ilToday} done today`)],
+            'Today: the to-do\'s own row hosts its two lines of today, sorted')
+        assert.deepStrictEqual(today.find(row => row[1] === 'Meeting'), ['carrier', 'Meeting', ['@Slava alpha call', '@Slava zeta call']], 'the note on today, alphabetically')
+        assert.deepStrictEqual(today.find(row => row[1] === 'Later'), ['todo-carrier', 'Later', ['+AB moved here']], 'a to-do due later, carried to today for its line')
+        assert.deepStrictEqual(groups['Tomorrow'].filter(row => row.title === 'Meeting').map(row => [row.kind, row.lines]), [['carrier', ['@Bob prepare']]], 'and the same note on tomorrow')
+        assert.ok(!ilList(state).includes('past plain line') && !ilList(state).includes('undated line'), 'no past line without a box, no undated line')
+        assert.ok(groups['Notes'].every(row => !row.lines.length), 'the Notes section is the ordinary one')
+        await state.panelMessageHandler(['quickFilterToggled', 'completedTodos'])
+        assert.ok(!ilList(state).includes('done today'), 'the completed to-dos hidden: the ticked line goes with them (decision 6)')
+        await state.panelMessageHandler(['quickFilterToggled', 'completedTodos'])
+        await ilPress(state)
+        assert.strictEqual(ilList(state), quiet, 'released again: the very list it was')
+    })
+
+    await test('inline tag lines (filter): @slava draws the matching lines under their rows and nothing else, with the button released; the button plays no part', async () => {
+        const state = await ilRun()
+        await state.panelMessageHandler(['searchFilterChanged', '@slava'])
+        if (!ilStable()) return
+        const groups = ilGroups(state)
+        const all = Object.values(groups).flat()
+        assert.deepStrictEqual([...new Set(all.map(row => ilTitle(row)))].sort(), ['Meeting', 'Report'], 'only the items with a matching line')
+        assert.ok(all.every(row => row.lines.length > 0), 'every row drawn hosts a line (an ordinary row that hosts none is not drawn)')
+        assert.deepStrictEqual(groups['Overdue'].map(row => [row.kind, row.lines]), [['todo-carrier', ['@Slava overdue task']]])
+        assert.deepStrictEqual(groups['Today'].map(row => [row.kind, ilTitle(row), row.lines]), [
+            ['todo', 'Report', ilSorted(`//${ilToday} @Slava today task`, '@Slava undated line')],
+            ['carrier', 'Meeting', ['@Slava alpha call', '@Slava zeta call']],
+        ], 'the undated line under the to-do\'s row; the note where its lines are')
+        assert.ok(!groups['Notes'] && !groups['Tomorrow'], 'no Notes section: the note\'s lines are all on a day; no Bob')
+        const typed = ilList(state)
+        await ilPress(state)
+        assert.strictEqual(ilList(state), typed, 'pressing the button under a filter changes nothing')
+    })
+
+    await test('inline tag lines (decision 7): a profile that hides notes still shows a note\'s lines and the note with them; the typed terms still decide', async () => {
+        const state = await ilRun({ showNotes: false, showInlineLines: true })
+        if (!ilStable()) return
+        const groups = ilGroups(state)
+        assert.ok(groups['Today'].some(row => row.kind === 'carrier' && row.title === 'Meeting'), 'the note brought along by its line')
+        assert.ok(!groups['Notes'] && !ilList(state).includes('>Plain<'), 'no Notes section of its own, and a note without lines stays hidden')
+        await state.panelMessageHandler(['searchFilterChanged', '-@bob'])
+        assert.ok(ilList(state).includes('zeta call') && !ilList(state).includes('prepare'), 'a typed term still decides which lines, notes hidden or not')
+    })
+
+    await test('inline tag lines (basic): no days - every line under its row, a note\'s in the Notes section', async () => {
+        const state = await ilRun({ displayFormat: 'basic', showInlineLines: true })
+        if (!ilStable()) return
+        const rows = Object.values(ilGroups(state)).flat().concat(ilRowsOf(ilList(state).split('<h2')[0]))
+        const report = rows.find(row => row.title === 'Report')
+        assert.deepStrictEqual(report.lines.length, 3, 'Report: its three visible lines, each once, under its row')
+        assert.ok(!ilList(state).includes('-carrier'), 'no carrier')
+        assert.deepStrictEqual(ilGroups(state)['Notes'].find(row => row.title === 'Meeting').lines.length, 3, 'Meeting\'s lines under its Notes row')
+    })
+
+    await test('inline tag lines (week): a carrier is a note card on its day without a time, its lines after it', async () => {
+        const state = await ilRun({ displayFormat: 'week', showInlineLines: true })
+        if (!ilStable()) return
+        const html = ilList(state)
+        const card = rootOpenTag(html, `data-note-id="${isId(22)}"`)
+        assert.ok(card.includes('class="todo -note -card -carrier"'), card)
+        const after = html.slice(html.indexOf(card))
+        assert.ok(!after.slice(0, after.indexOf('</a>')).includes('week-card-time'), 'no 23:59')
+        assert.ok(/<\/div>\s*<div class="inline-lines" data-line-note="/.test(after.slice(after.indexOf('todo-title'))), 'the lines follow the card')
+    })
+
+    await test('inline tag lines (markup): a line block carries no .todo, no row id, no drag; the box is a checkbox only when the line has one; mobile has no hover title', async () => {
+        for (const mobile of [false, true]){
+            const state = await ilRun({ showInlineLines: true }, null, mobile ? { require: mobileRequire, versionInfo: { version: '3.7.0', platform: 'mobile' } } : null)
+            if (!ilStable()) return
+            const html = ilList(state)
+            const blocks = [...html.matchAll(/<div class="inline-lines" data-line-note="([0-9a-f]{32})">([\s\S]*?)\n {16}<\/div>/g)]
+            assert.ok(blocks.length >= 4, 'the blocks are there')
+            for (const block of blocks){
+                assert.ok(!/class="todo|data-todo-id|data-note-id|draggable|onmousedown|oncontextmenu/.test(block[0]), 'nothing the row machinery keys off')
+                for (const line of block[2].matchAll(/<div class="inline-line[^"]*" data-line="(\d+)" onclick="onInlineLineClicked\(event, '([0-9a-f]{32})', (\d+)\)"([^>]*)>/g)){
+                    assert.strictEqual(line[2], block[1], 'the click names the block\'s note')
+                    assert.strictEqual(line[1], line[3], 'and the line')
+                    assert.strictEqual(/ title="/.test(line[4]), !mobile, mobile ? 'mobile: no hover title' : 'desktop: the full text as the title')
+                }
+            }
+            const report = blocks.find(block => block[1] === isId(21) && block[2].includes('done today'))[2]
+            assert.ok(/<div class="inline-line -done" data-line="2"[^>]*>\s*<input type="checkbox" class="inline-line-box" checked onclick="event.stopPropagation\(\)" onchange="onInlineLineChecked\('[0-9a-f]{32}', 2, this\.checked\)">/.test(report), 'a ticked line: -done and a checked box')
+            assert.ok(report.includes('<span class="cockpit-itag cockpit-itag--slash">'), 'the tags as chips')
+            const carrier = rootOpenTag(html, `data-note-id="${isId(23)}"`)
+            assert.ok(carrier.includes('class="todo -note -carrier"') && carrier.includes('data-is-todo="1"') && !carrier.includes('draggable'), 'a to-do\'s carrier: the note row, marked a to-do, never draggable')
+        }
+    })
+
+    await test('inline tag lines (caps): fifty lines under a row and "…and N more", 1,500 in a render and one footer that says so; lines are no rows to the draw budget', async () => {
+        const many = (n, count) => isItem(n, `Many ${n}`, 0, Array.from({ length: count }, (_, k) => `- [ ] //${ilToday} @cap line ${k}`).join('\n'), { user_updated_time: 5000 + n })
+        const one = await ilRun({ showInlineLines: true }, null, null, [many(31, 60)])
+        if (!ilStable()) return
+        assert.strictEqual((ilList(one).match(/class="inline-line[ "]/g) || []).length, 50, 'fifty drawn')
+        assert.ok(ilList(one).includes('<p class="inline-lines-more">…and 10 more lines</p>'), 'and the rest said')
+        assert.ok(!ilList(one).includes('id="inlineLinesCap"'), 'under the render\'s cap: no footer')
+        const lots = await ilRun({ showInlineLines: true }, null, null, Array.from({ length: 31 }, (_, k) => many(40 + k, 50)))
+        assert.strictEqual((ilList(lots).match(/class="inline-line[ "]/g) || []).length, 1500, 'at most 1,500 in a render')
+        assert.ok(ilList(lots).includes('<p class="notes-more-message" id="inlineLinesCap">Showing the first 1,500 tagged lines. Narrow the search to see the rest.</p>'), 'and the footer')
+    })
+
+    await test('inline tag lines (empty view): a view whose only content is carriers and lines is not empty - no "Results outside current filters" search', async () => {
+        const state = await ilRun({ showNotes: false })
+        const mark = state.gets.length
+        await state.panelMessageHandler(['searchFilterChanged', '+ab zzz'])
+        if (!ilStable()) return
+        assert.ok(ilList(state).includes('+AB moved here') && !ilList(state).includes('data-todo-id'), 'precondition: drawn on a carrier alone, no ordinary row')
+        assert.deepStrictEqual(isSearches(state, mark).filter(q => !/type:(todo|note)/.test(q)), [], 'no peek search')
+        assert.ok(!ilList(state).includes('outside-results'))
+    })
+
+    await test('inline tag lines (status): the "Reading inline tags" line shows for the pressed button too, and not for a view that draws no line', async () => {
+        try {
+            global.CockpitTestInlinePending = 7
+            const state = await isRunPending(null, ilItems())
+            assert.ok(!isHtml(state).includes('inlineTagScan'), 'nothing typed, released: no line')
+            await ilPress(state)
+            assert.ok(isHtml(state).includes('Reading inline tags in 7 notes…'), 'pressed: the line')
+        } finally {
+            delete global.CockpitTestInlinePending
+        }
+    })
+
+    // -- the header button and its profile chain ----------------------------------------------------------------------------------------------
+    const ilButton = (state) => {
+        const match = /<div id="inlineLines" class="quick-filters" role="group" aria-label="Inline tags">\s*<button type="button" class="quick-filter" data-filter="inlineLines" aria-pressed="(true|false)"\s+aria-label="Dated inline tag lines" title="([^"]*)"\s+onclick="onInlineLinesToggled\(\)"><svg[\s\S]*?<\/svg><\/button>\s*<\/div>/.exec(isHtml(state))
+        return match ? { pressed: match[1], title: match[2] } : null
+    }
+    const ilStored = (state, id) => JSON.parse(state.settings.profileData).profiles.find(profile => profile.id === id)
+
+    await test('inline tag lines (header): the button stands after the quick-filter group in a pill of its own, only while the setting is on; the group keeps its four', async () => {
+        const off = await ilRun(null, { inlineTags: false })
+        assert.strictEqual(ilButton(off), null, 'off: no button')
+        assert.ok(!isHtml(off).includes('inlineLines'), 'and no trace of it')
+        const on = await ilRun()
+        assert.deepStrictEqual(ilButton(on), { pressed: 'false', title: 'Dated inline tag lines: hidden&#10;Click to show them' }, 'on: released, with its tooltip')
+        const html = isHtml(on)
+        const group = html.slice(html.indexOf('<div id="quickFilters"'), html.indexOf('</div>', html.indexOf('<div id="quickFilters"')))
+        assert.strictEqual((group.match(/class="quick-filter"/g) || []).length, 4, 'the quick-filter group still holds four')
+        assert.ok(html.indexOf('<div id="quickFilters"') < html.indexOf('<div id="inlineLines"') && html.indexOf('<div id="inlineLines"') < html.indexOf('icon-button -sync'), 'between the group and the sync button')
+        await ilPress(on)
+        assert.deepStrictEqual(ilButton(on), { pressed: 'true', title: 'Dated inline tag lines: shown&#10;Click to hide them' }, 'pressed')
+        const icon = /<div id="inlineLines"[\s\S]*?<path d="([^"]*)"\/>/.exec(isHtml(on))[1]
+        assert.strictEqual((icon.match(/M/g) || []).length, 4, 'a hash sign: four bars in one path')
+    })
+
+    await test('inline tag lines (profile): a press marks the profile, pressing again clears it, "Save view into" writes showInlineLines, a switch away and back restores it', async () => {
+        const state = await ilRun()
+        assert.strictEqual(pickerShowsIl(state), 'Lab', 'applied: unmarked')
+        await ilPress(state)
+        assert.strictEqual(pickerShowsIl(state), 'Lab*', 'pressed: marked')
+        await ilPress(state)
+        assert.strictEqual(pickerShowsIl(state), 'Lab', 'put back: clear')
+        await ilPress(state)
+        const before = ilStored(state, 1)
+        await state.panelMessageHandler(['saveViewIntoProfileClicked'])
+        assert.deepStrictEqual(ilStored(state, 1), { ...before, showInlineLines: true }, 'saved: the one field')
+        assert.deepStrictEqual([pickerShowsIl(state), ilButton(state).pressed], ['Lab', 'true'], 'unmarked, still pressed')
+        await state.panelMessageHandler(['profilesDropdownChanged', 2])
+        assert.deepStrictEqual([pickerShowsIl(state), ilButton(state).pressed], ['Other', 'false'], 'Other applies its own')
+        await ilPress(state)
+        await state.panelMessageHandler(['profilesDropdownChanged', 1])
+        assert.deepStrictEqual([pickerShowsIl(state), ilButton(state).pressed], ['Lab', 'true'], 'back on Lab: pressed, unmarked')
+        assert.strictEqual(ilStored(state, 2).showInlineLines, false, 'the press on Other was never written')
+    })
+
+    await test('inline tag lines (seed): "+ New profile…" opens with the button as it is on screen, on both platforms', async () => {
+        for (const platform of ['desktop', 'mobile']){
+            const extra = platform === 'mobile' ? { require: mobileRequire, versionInfo: { version: '3.7.0', platform: 'mobile' } } : null
+            const state = await ilRun(null, null, extra)
+            await ilPress(state)
+            let seed
+            if (platform === 'mobile') seed = (await state.panelMessageHandler(['getEditorInitial', null])).profile
+            else {
+                await state.panelMessageHandler(['createProfileClicked'])
+                seed = nodDecode((String(state.dialogHtml['dialog-editor'] || '').match(/id="profileDataInput" name="profileData" value="([^"]*)"/) || [])[1])
+            }
+            assert.strictEqual(seed.showInlineLines, true, `${platform}: pressed on screen, pressed in the seed`)
+        }
+    })
+
+    await test('inline tag lines (editors): both carry "Show dated inline tag lines on their days" in an "Inline tags" fieldset right after "Checkboxes inside", load it, save it, and an editor Save keeps it', async () => {
+        const fieldset = (source, where) => {
+            const at = source.indexOf('<legend>Inline tags</legend>')
+            assert.ok(at > 0, `${where}: the fieldset`)
+            const start = source.lastIndexOf('<fieldset>', at)
+            assert.ok(source.slice(source.lastIndexOf('<legend>', start), start).includes('Checkboxes inside'), `${where}: right after "Checkboxes inside"`)
+            return source.slice(start, source.indexOf('</fieldset>', at))
+        }
+        const desktop = fieldset(nodTemplate, 'desktop')
+        assert.strictEqual(fieldset(nodOverlay, 'mobile'), desktop, 'the same markup')
+        assert.ok(desktop.includes('<input type="checkbox" id="showInlineLinesCheckbox" name="showInlineLines">') && desktop.includes('<label for="showInlineLinesCheckbox">Show dated inline tag lines on their days</label>'))
+        assert.ok(((webviewSource.match(/var EDITOR_CHECK_IDS = \[([^\]]*)\]/) || [])[1] || '').includes("'showInlineLinesCheckbox'"), 'wired in the overlay')
+        const runEditor = (profile) => {
+            const document = nodDocument()
+            document.getElementById('profileDataInput').value = nodEncode(profile)
+            new Function('document', 'window', 'btoa', 'atob', nodDesktopScript)(document, { addEventListener(){}, innerWidth: 0, innerHeight: 0 }, btoa, atob)
+            return document.elements
+        }
+        const loaded = runEditor({ ...baseProfile, showInlineLines: true })
+        assert.strictEqual(loaded.showInlineLinesCheckbox.checked, true, 'desktop: loaded')
+        assert.strictEqual(nodDecode(loaded.profileDataInput.value).showInlineLines, true, 'and in the form as it opens')
+        loaded.showInlineLinesCheckbox.checked = false
+        loaded.showInlineLinesCheckbox.fire('change')
+        assert.strictEqual(nodDecode(loaded.profileDataInput.value).showInlineLines, false, 'a change saves it')
+        assert.strictEqual(runEditor({ ...baseProfile }).showInlineLinesCheckbox.checked, false, 'a profile without it: released')
+        const fns = new Function('document', ['function editorField(id){ return document.getElementById(id) }', handlerBody('populateEditorForm') + '\n}', handlerBody('serializeEditorForm') + '\n}', 'return { populate: populateEditorForm, serialize: serializeEditorForm }'].join('\n'))
+        const document = nodDocument()
+        const form = fns(document)
+        form.populate({ ...baseProfile, showInlineLines: true })
+        assert.deepStrictEqual([document.elements.showInlineLinesCheckbox.checked, form.serialize().showInlineLines], [true, true], 'mobile: filled and serialised')
+        // An editor Save of the current profile keeps what "Save view into" wrote, on both platforms.
+        const phone = await ilRun({ showInlineLines: true }, null, { require: mobileRequire, versionInfo: { version: '3.7.0', platform: 'mobile' } })
+        await phone.panelMessageHandler(['profileSaved', 1, { ...ilStored(phone, 1), name: 'Lab 2' }])
+        assert.deepStrictEqual([ilStored(phone, 1).showInlineLines, ilButton(phone).pressed], [true, 'true'], 'mobile: a Save keeps it')
+        const desk = await ilRun({ showInlineLines: true })
+        desk.dialogResult = { id: 'ok', formData: { profileDataForm: { profileData: nodEncode({ ...ilStored(desk, 1), name: 'Lab 2' }) } } }
+        await desk.panelMessageHandler(['editProfileClicked', 1])
+        assert.deepStrictEqual([ilStored(desk, 1).showInlineLines, ilButton(desk).pressed], [true, 'true'], 'desktop: a Save keeps it')
+    })
+
+    // -- the click and the tick -------------------------------------------------------------------------------------------------------------------
+    const ilMobile = { require: mobileRequire, versionInfo: { version: '3.7.0', platform: 'mobile' } }
+
+    await test('inline tag lines (click): a click on a line opens its note', async () => {
+        const state = await ilRun({ showInlineLines: true }, null, ilMobile)
+        await state.panelMessageHandler(['inlineLineClicked', isId(22), 1])
+        assert.ok(state.commandCalls.some(call => call.name === 'openNote' && call.args[0] === isId(22)), 'openNote with the note')
+    })
+
+    await test('inline tag lines (tick): a tick writes the one box into the note, the index has it and the list draws it ticked; a vanished line writes nothing and says so', async () => {
+        const state = await ilRun({ showInlineLines: true }, null, ilMobile)
+        const before = state.notes[isId(22)].body
+        await state.panelMessageHandler(['inlineLineChecked', isId(22), 2, true])
+        assert.strictEqual(state.notePuts.length, 1, 'one write')
+        assert.strictEqual(state.notePuts[0].body, before.replace(`- [ ] //${ilToday} @Slava alpha`, `- [x] //${ilToday} @Slava alpha`), 'exactly that box')
+        assert.ok(/<div class="inline-line -done" data-line="2"[^>]*>\s*<input type="checkbox" class="inline-line-box" checked/.test(ilList(state)), 'drawn ticked after the repaint')
+        state.notes[isId(22)].body = 'all rewritten'
+        state.notes[isId(22)].user_updated_time = 99999
+        await state.panelMessageHandler(['inlineLineChecked', isId(22), 1, true])
+        assert.strictEqual(state.notePuts.length, 1, 'a line that is gone: nothing written')
+        assert.deepStrictEqual(state.panelMessages.filter(m => m[0] === 'panelToast').slice(-1), [['panelToast', 'That line has changed in the note']], 'the toast')
+        assert.ok(!ilList(state).includes('zeta call'), 'and the list repainted without the stale lines')
+    })
+
+    await test('inline tag lines (tick): a failed write says so and repaints the truth', async () => {
+        const state = await ilRun({ showInlineLines: true }, null, ilMobile)
+        // The stub applies a PUT before it calls onDataPut, so the failure puts the body back: a write that never landed.
+        const before = state.notes[isId(22)].body
+        state.onDataPut = async () => { state.notes[isId(22)].body = before; throw new Error('offline') }
+        await state.panelMessageHandler(['inlineLineChecked', isId(22), 2, true])
+        assert.deepStrictEqual(state.panelMessages.filter(m => m[0] === 'panelToast').slice(-1), [['panelToast', 'Could not change that line in the note']])
+        assert.ok(ilList(state).includes(`<div class="inline-line" data-line="2" onclick="onInlineLineClicked(event, '${isId(22)}', 2)"`), 'the box drawn as the note has it: open')
+    })
+
+    await test('inline tag lines (tick): two ticks on one note never interleave - the second reads the body the first wrote, and both boxes land', async () => {
+        const state = await ilRun({ showInlineLines: true }, null, ilMobile)
+        const order = []
+        state.onNoteGet = async (id, query) => { if (id === isId(22) && query && (query.fields || []).includes('user_updated_time') && (query.fields || []).includes('body')) order.push('read') }
+        state.onDataPut = async () => { order.push('write'); for (let k = 0; k < 20; k++) await Promise.resolve() }
+        await Promise.all([state.panelMessageHandler(['inlineLineChecked', isId(22), 1, true]), state.panelMessageHandler(['inlineLineChecked', isId(22), 2, true])])
+        assert.deepStrictEqual(order.filter((step, k) => k === 0 || step !== 'read' || order[k - 1] !== 'read'), order, 'never two reads in a row')
+        assert.deepStrictEqual(order.slice(0, 4), ['read', 'write', 'read', 'write'], 'read, write, read, write')
+        assert.ok(state.notes[isId(22)].body.includes('- [x] //' + ilToday + ' @Slava zeta') && state.notes[isId(22)].body.includes('- [x] //' + ilToday + ' @Slava alpha'), 'both boxes in the note')
+    })
+
+    // -- the webview passes the new elements by ---------------------------------------------------------------------------------------------------
+    await test('inline tag lines (webview): a drop over a lines block lands after the row above; the cap footer is still found past one; a press on the box does not open; a carrier\'s menu is the to-do\'s', () => {
+        const el = (props) => Object.assign({ classList: { contains: name => (props.classes || []).includes(name) }, dataset: {}, nextElementSibling: null, previousElementSibling: null, querySelector: () => null }, props)
+        const host = el({ classes: ['todo'], dataset: { todoId: 't' }, matches: sel => sel === '.todo[data-todo-id]' })
+        const footer = el({ classes: ['notes-more-message'], querySelector: () => ({}) })
+        const block = el({ classes: ['inline-lines'], previousElementSibling: host, nextElementSibling: footer })
+        host.nextElementSibling = block
+        const lineEl = { closest: sel => sel === '.inline-lines' ? block : null }
+        const capFooterFollows = new Function(handlerBody('capFooterFollows') + '\n}; return capFooterFollows')()
+        assert.strictEqual(capFooterFollows(host), true, 'the group\'s footer found past the lines block')
+        block.nextElementSibling = null
+        assert.strictEqual(capFooterFollows(host), false)
+        const targetAt = new Function('betweenGroupInfo', 'capFooterFollows', handlerBody('inlineLinesTargetAt') + '\n}; return inlineLinesTargetAt')
+        const info = () => ({ groupDate: '2026-11-30', groupEndDate: '2026-11-30' })
+        assert.deepStrictEqual(targetAt(info, () => false)(lineEl), { row: host, before: false, groupDate: '2026-11-30', groupEndDate: '2026-11-30' }, 'after the row above')
+        assert.strictEqual(targetAt(info, () => true)(lineEl), null, 'unless that row is the capped group\'s last drawn one')
+        assert.strictEqual(targetAt(() => null, () => false)(lineEl), null, 'or its group takes no between-drop')
+        block.previousElementSibling = el({ classes: ['todo', '-note'], dataset: { noteId: 'n' }, matches: () => false })
+        assert.strictEqual(targetAt(info, () => false)(lineEl), null, 'under a note row: nothing, as over the note row itself')
+        assert.ok(handlerBody('betweenTargetAt').includes('if (!row) return inlineLinesTargetAt(element)'), 'betweenTargetAt asks it when no to-do row is under the pointer')
+        const posted = []
+        const click = new Function('webviewApi', handlerBody('onInlineLineClicked') + '\n}; return onInlineLineClicked')({ postMessage: m => posted.push(m) })
+        click({ target: { classList: { contains: name => name === 'inline-line-box' } } }, 'n', 3)
+        click({ target: { classList: { contains: () => false } } }, 'n', 3)
+        assert.deepStrictEqual(posted, [['inlineLineClicked', 'n', 3]], 'the box press does not open; the line does')
+        const check = new Function('webviewApi', handlerBody('onInlineLineChecked') + '\n}; return onInlineLineChecked')({ postMessage: m => posted.push(m) })
+        check('n', 3, true)
+        assert.deepStrictEqual(posted.slice(-1), [['inlineLineChecked', 'n', 3, true]])
+        const menus = []
+        const noteMenu = new Function('showNoteContextMenu', 'IS_MOBILE', 'webviewApi', 'openNotebookOverlay', handlerBody('onNoteContextMenu') + '\n}; return onNoteContextMenu')((e, id, isTodo) => menus.push([id, isTodo]), false, {}, () => {})
+        const pressIn = (dataset) => ({ preventDefault(){}, target: { classList: { contains: () => false }, closest: () => ({ dataset }) } })
+        noteMenu(pressIn({ noteId: 'c', isTodo: '1' }), 'c')
+        noteMenu(pressIn({ noteId: 'm' }), 'm')
+        assert.deepStrictEqual(menus, [['c', true], ['m', false]], 'a to-do\'s carrier opens the to-do\'s menu; a note row the note\'s')
+        const touchRows = (/var TOUCH_DRAG_ROWS = '([^']+)'/.exec(webviewSource) || [])[1]
+        assert.ok(!/inline/.test(touchRows) && !/inline/.test(handlerBody('allRows')), 'the touch index and the selection read rows only')
+    })
+
+    await test('inline tag lines (pins): a pinned note\'s carrier is marked pinned, its lines are not', async () => {
+        const state = await ilRun({ showInlineLines: true }, { pinnedNoteIds: JSON.stringify([isId(22)]) })
+        if (!ilStable()) return
+        const list = ilList(state)
+        assert.ok(new RegExp(`class="todo -note -carrier" data-note-id="${isId(22)}" data-pinned="1"`).test(list), 'the carrier is a row of the pinned note')
+        assert.ok(!/<div class="inline-lines"[^>]*data-pinned/.test(list) && !/data-line-note="[^"]*" data-pinned/.test(list), 'the block is not')
     })
 
     // ============================================================ inline tags (2.12): the shared rules, the settings and the seams

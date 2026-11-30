@@ -8,7 +8,7 @@ import joplin from "api";
 import { checkboxCategoryShown, getTodos, getNotes, getExcludedNotebookIdSet, getNotebookMap, knownCheckboxCounts, notebookWithDescendants, searchOutsideFilters, searchExcludedNotebooks, viewCriteria } from "./joplin";
 import { viewKeyFor } from "./optimistic";
 import { countGroupingPass } from "./instrument";
-import { inlineIndex, inlineIndexGeneration } from "./inlineTagIndex";
+import { inlineIndex, inlineIndexGeneration, inlineSyntax } from "./inlineTagIndex";
 import { escapeHtml, dropTargetAttributes, headingContextAttributes, isDayKey, daySelectAttribute } from "./html";
 import {
     CalendarViewState,
@@ -32,6 +32,9 @@ const { horizonPlan, horizonOf, kindOf, dropDateFor, dropEndDateFor } = require(
 const { noteSlots, slotsByDay, mergeGroups, placeRows } = require("./noteSlots");
 // The inline-tag rules (2.12): whether a stored line answers the typed filter (matchLine), and the filter's cache-key spelling (filterKey).
 const InlineTagRules = require("./inlineTags");
+// The inline-tag lines of the list (2.12): which lines the view draws, on which days, under which row. Bundled from the same UMD file the harness
+// unit-tests, as noteSlots.js is.
+const InlineLines = require("./inlineLines");
 
 export { escapeHtml } from "./html";
 
@@ -187,32 +190,52 @@ export function renderCheckboxScanLine(unread){
  * as tag: narrows to the tagged ones (brief section 6, decision 2). The lines are the index's (core/inlineTagIndex.ts); a note it has not read    *
  * yet holds none, so it is left out until it has been - and the panel says so while reads are pending (renderInlineTagScanLine).                   *
  *                                                                                                                                                  *
- * inlineLinesMatching is THE ONE predicate: the narrowing here, the id set of the Notes section's store read and the panel's noteMatchesView all   *
- * ask it, so the List round refines which lines count (decision 6: a ticked line follows the completed switches unless box: is typed) in one      *
- * place. narrowToInlineMatches hands back the very same array when no filter is typed, so a view without one is the list it was.                  *
- * inlineMatchingNoteIds is the ids of every note with such a line, for the store read that finds a match past the newest notesLimit.               *
+ * THE VIEW (inlineViewFor) is what decides which lines are visible, for the List round's rule in inlineLines.js (occurrencesOf): the typed filter, *
+ * whether the header button "Dated inline tag lines" is pressed (viewState.inlineDated, brief section 8), the completed switches the view narrows  *
+ * its to-dos by (completedSwitches - a ticked line follows them, decision 6) and the local day. null when the view uses no inline data at all - no *
+ * filter and the button released, or the overview markdown - and then nothing below draws, narrows or reads anything.                             *
+ *                                                                                                                                                  *
+ * inlineLinesMatching is THE ONE predicate: the lines of a note this view draws. The narrowing here, the id set of the Notes section's store read, *
+ * the carriers' read and the panel's noteMatchesView all ask it, so "a row stays" and "a row has lines" can never disagree. narrowToInlineMatches *
+ * hands back the very same array when no filter is typed, so a view without one is the list it was - the button adds lines and carriers to the    *
+ * ordinary list, it never takes a row away. inlineMatchingNoteIds is the ids of every note with such a line, for the store read that finds a match *
+ * past the newest notesLimit.                                                                                                                      *
  ***************************************************************************************************************************************************/
-export function inlineLinesMatching(id, filter){
-    var lines = inlineIndex().linesOf(id)
-    if (!filter) return lines
-    var today = toISODate(new Date())
-    return lines.filter(line => InlineTagRules.matchLine(line, filter, today))
+export function inlineViewFor(profile, viewState){
+    if (!viewState) return null
+    var filter = viewState.inlineFilter || null
+    var dated = !!viewState.inlineDated
+    if (!filter && !dated) return null
+    return { filter: filter, dated: dated, switches: completedSwitches(profile, viewState.quickFilters || null), today: toISODate(new Date()) }
 }
 
-export function narrowToInlineMatches(items, filter){
-    if (!filter) return items
-    return items.filter(item => inlineLinesMatching(item.id, filter).length > 0)
+export function inlineLinesMatching(id, view){
+    if (!view) return []
+    return InlineLines.visibleLines(inlineIndex().linesOf(id), view)
 }
 
-export function inlineMatchingNoteIds(filter){
-    return inlineIndex().idsWithLines().filter(id => inlineLinesMatching(id, filter).length > 0)
+export function narrowToInlineMatches(items, view){
+    if (!view || !view.filter) return items
+    return items.filter(item => inlineLinesMatching(item.id, view).length > 0)
+}
+
+export function inlineMatchingNoteIds(view){
+    return inlineIndex().idsWithLines().filter(id => inlineLinesMatching(id, view).length > 0)
 }
 
 // The Notes section's store read by those ids (getNotes' opts.inlineIds): the set, and a key naming the filter and the index generation it was
-// taken at, so a cached read is never served once the lines have changed. null without a filter, which leaves the read as it was.
-function inlineIdsFor(filter){
+// taken at, so a cached read is never served once the lines have changed. null without a filter, which leaves the read as it was. The key goes on
+// with the rest of the view (inlineViewKey): the completed switches and the day decide which ticked and which box-less lines count.
+function inlineIdsFor(filter, view){
     if (!filter) return null
-    return { key: `${InlineTagRules.filterKey(filter)}|g${inlineIndexGeneration()}`, ids: new Set(inlineMatchingNoteIds(filter)) }
+    return { key: `${InlineTagRules.filterKey(filter)}|g${inlineIndexGeneration()}` + inlineViewKey(view), ids: new Set(inlineMatchingNoteIds(view)) }
+}
+
+// The rest of the view, as a cache-key component: the button, the four completed switches and the day.
+function inlineViewKey(view){
+    if (!view) return ""
+    var switches = view.switches || {}
+    return `|d${view.dated ? 1 : 0}|s${["past", "today", "future", "nodue"].map(name => switches[name] ? 1 : 0).join("")}|t${view.today}`
 }
 
 /** renderInlineTagScanLine (2.12) ******************************************************************************************************************
@@ -221,6 +244,73 @@ function inlineIdsFor(filter){
  ***************************************************************************************************************************************************/
 export function renderInlineTagScanLine(pending){
     return `<p class="notes-more-message" id="inlineTagScan">Reading inline tags in ${formatCount(pending)} note${pending === 1 ? "" : "s"}…</p>`
+}
+
+/** Inline-tag lines, drawn (2.12, brief section 7) *************************************************************************************************
+ * The markup of the lines under a row: one block per host row, a sibling right after it, holding one line each. Nothing in it carries a .todo      *
+ * class, a data-todo-id or a data-note-id - the block names its note in data-line-note - so the list's machinery that keys off those (selection,  *
+ * the drag, the between-row drop, the long press, the touch row index, markPinnedRows, the reveal flash, renderedRowIsListed) never sees a line.   *
+ * A line is its text with the tags as chips (segments in inlineTags.js, by the very rules the index kept them by, the stored tags passed so a tag  *
+ * inside a comment opened on an earlier line stays plain), and the box when the line has one: a click on the line opens the note at it, a click   *
+ * on the box sets it (onInlineLineClicked / onInlineLineChecked in panelWebview.js). The box's own click stops there, so ticking never also opens.  *
+ * The full text rides as a hover title on desktop (the text is clamped to three lines); mobile has no hover and gets none.                         *
+ *                                                                                                                                                  *
+ * THE TWO CAPS. A row draws at most INLINE_LINES_PER_ROW lines ("…and N more lines" under them), and one render at most INLINE_LINES_PER_RENDER    *
+ * lines in all - counted in the budget object the panel hands every drawer of one render (viewState.inlineDraw), so the list and the Notes        *
+ * section share it - after which the panel says so once at the end (renderInlineLinesCapFooter). Lines are not rows: the to-do draw budget never   *
+ * counts them.                                                                                                                                     *
+ ***************************************************************************************************************************************************/
+export const INLINE_LINES_PER_ROW = 50
+export const INLINE_LINES_PER_RENDER = 1500
+
+export function renderInlineLinesHtml(noteId, lines, options?){
+    if (!lines || !lines.length) return ""
+    var mobile = !!(options && options.mobile)
+    var budget = options && options.budget ? options.budget : null
+    var room = Math.min(lines.length, INLINE_LINES_PER_ROW)
+    if (budget){
+        var allowed = Math.max(0, Math.min(room, budget.left))
+        budget.cut += room - allowed
+        budget.left -= allowed
+        room = allowed
+    }
+    if (!room) return ""
+    var syntax = inlineSyntax()
+    var drawn = lines.slice(0, room).map(line => renderInlineLineHtml(noteId, line, syntax, mobile)).join("")
+    var rest = lines.length - Math.min(lines.length, INLINE_LINES_PER_ROW)
+    var more = rest > 0 ? `
+                    <p class="inline-lines-more">…and ${formatCount(rest)} more line${rest === 1 ? "" : "s"}</p>` : ""
+    return `
+                <div class="inline-lines" data-line-note="${noteId}">${drawn}${more}
+                </div>
+            `
+}
+
+function renderInlineLineHtml(noteId, line, syntax, mobile){
+    var done = line.box === 1
+    var title = mobile ? "" : ` title="${escapeHtml(line.text)}"`
+    var box = line.box === 0 || line.box === 1
+        ? `
+                        <input type="checkbox" class="inline-line-box"${done ? " checked" : ""} onclick="event.stopPropagation()" onchange="onInlineLineChecked('${noteId}', ${line.n}, this.checked)">`
+        : ""
+    var text = InlineTagRules.segments(line.text, syntax, line.tags)
+        .map(piece => piece.kind ? `<span class="cockpit-itag cockpit-itag--${piece.kind}">${escapeHtml(piece.text)}</span>` : escapeHtml(piece.text))
+        .join("")
+    return `
+                    <div class="inline-line${done ? " -done" : ""}" data-line="${line.n}" onclick="onInlineLineClicked(event, '${noteId}', ${line.n})"${title}>${box}
+                        <span class="inline-line-text">${text}</span>
+                    </div>`
+}
+
+// The footer of a render whose lines passed INLINE_LINES_PER_RENDER: drawn once, after the list and the Notes section.
+export function renderInlineLinesCapFooter(){
+    return `<p class="notes-more-message" id="inlineLinesCap">Showing the first ${formatCount(INLINE_LINES_PER_RENDER)} tagged lines. Narrow the search to see the rest.</p>`
+}
+
+// The last millisecond of a local day: the pseudo-due a carrier stands on, so a day before today falls under Overdue and today under Today.
+function endOfDayMs(day){
+    var date = fromISODate(day)
+    return new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime() - 1
 }
 
 /** renderTodoCapFooter (2.7.1) *********************************************************************************************************************
@@ -315,6 +405,10 @@ export function renderTodoRowHtml(todo, label, options?){
 export function renderNoteRowHtml(note, options?){
     var mobile = !!(options && options.mobile)
     var selectable = !options || options.selectable !== false
+    // A carrier (2.12): the row a note or a to-do gets in a group only so its inline-tag lines have somewhere to hang. -carrier says so to the CSS,
+    // and a to-do's carrier says it is a to-do (data-is-todo), so its context menu is the to-do's. Neither is written for any other row.
+    var carrier = options && options.carrier ? " -carrier" : ""
+    var isTodo = options && options.carrier && options.isTodo ? ` data-is-todo="1"` : ""
     var titleHint = mobile ? "" : ` title="Left click to show&#10;Right click to options&#10;Double click to new window"`
     var notebookHints = mobile ? "" : "&#10;Left click to filter by this&#10;Right click to move"
     var notebookString = note.notebookTitle
@@ -326,7 +420,7 @@ export function renderNoteRowHtml(note, options?){
     var selectHandler = selectable ? `
                 onmousedown="onNoteRowMouseDown(event, '${note.id}')"` : ""
     return `
-            <div class="todo -note" data-note-id="${note.id}"${selectHandler}
+            <div class="todo -note${carrier}" data-note-id="${note.id}"${isTodo}${selectHandler}
                 onclick="onNoteRowClicked(event, '${note.id}')"
                 ondblclick="onRowDoubleClicked(event, '${note.id}')"
                 oncontextmenu="onNoteContextMenu(event, '${note.id}')">
@@ -484,7 +578,7 @@ abstract class BaseFormat {
      * groups, leaves out the note groups past it with the to-do groups. Without slots the groups come back untouched, as they always were.         *
      ***********************************************************************************************************************************************/
     private withNoteGroups(groups){
-        var slots = this.datedNoteSlots()
+        var slots = this.drawnSlots()
         if (!slots.length) return groups
         var noteGroups = []
         for (var headingGroup of this.groupBy(slots)){
@@ -532,12 +626,14 @@ abstract class BaseFormat {
 
     protected renderSlotRows(slots, heading){
         if (!slots || !slots.length) return ""
-        return slots.map(slot => this.renderSlotRow(slot, this.getFormatTodoString(slot, heading))).join("")
+        return slots.map(slot => this.renderSlotRow(slot, slot.carrier ? this.getCarrierLabel(slot, heading) : this.getFormatTodoString(slot, heading))).join("")
     }
 
     protected renderSlotRow(slot, label){
         var mobile = !!(this.viewState && (this.viewState as any).isMobile)
-        return renderNoteRowHtml({ ...slot.note, title: label }, { mobile: mobile })
+        // A carrier (2.12) is the note row with its mark; the lines a slot hosts follow it. A slot of 2.11 without lines is drawn as it always was.
+        var options = slot.carrier ? { mobile: mobile, carrier: true, isTodo: !!slot.isTodo } : { mobile: mobile }
+        return renderNoteRowHtml({ ...slot.note, title: label }, options) + this.renderLinesOf(slot.id, slot.inlineLines)
     }
 
     protected renderDatedNotesFooter(){
@@ -547,6 +643,106 @@ abstract class BaseFormat {
 
     protected drawnLayout(todoList){
         return this.listLayout(todoList)
+    }
+
+    /** Inline-tag lines in the list (2.12, brief section 7) ****************************************************************************************
+     * placeInline decides, once per render and before anything is grouped, where every line this view draws goes (placeLines in inlineLines.js):  *
+     * the candidates are the to-dos the view shows (fetchTodos' list: a to-do the view hides hides its lines, decision 7) and the notes with lines *
+     * the panel read for this render (viewState.inlineNotes: whatever "Show regular notes" says and past the newest-1,000 cut, still under the    *
+     * notebook filter, the excluded notebooks, the rest of the typed search and the checkbox filters). The rows are every to-do row and every     *
+     * 2.11 slot - each under the heading this format gives it - and a day's heading is the one a to-do due at that day's last millisecond gets    *
+     * (endOfDayMs: a past day is Overdue, today is Today). A line under no row of its day's group gets a CARRIER there: a slot like 2.11's, with  *
+     * that last millisecond as its pseudo-due, so the slot machinery - the merge into the groups, the Month's -note dot, the week's note card -    *
+     * places it with nothing new. Basic has no days (inlineHasDays): every line is treated as undated.                                            *
+     *                                                                                                                                              *
+     * Under a filter a row that hosts no line is not drawn (decision 2: the note appears where its lines are): the to-dos are pruned here, which   *
+     * is what the cap, the footers, the calendars' dots and the empty-view decision then count, and so are the 2.11 slots. Without a filter       *
+     * nothing is pruned and the list is the ordinary one with lines and carriers added. A list handed back is always a new array, so a layout     *
+     * memoised for the list before the carriers existed (the ring fill's question) is never reused for the drawing.                               *
+     *                                                                                                                                              *
+     * The plan: todoLines (a to-do row's lines by id), slots (the pruned 2.11 slots, each with the lines it hosts, and the carriers, by          *
+     * pseudo-due), section (a note's undated lines that have no row of the note to hang under - the panel draws them in the Notes section) and    *
+     * records (every candidate, by id, for the section's carriers). drawnSlots is what every format draws its slots from.                         *
+     ***********************************************************************************************************************************************/
+    protected inlinePlan = null
+
+    protected inlineHasDays(){
+        return true
+    }
+
+    protected placeInline(todos, view){
+        this.inlinePlan = null
+        if (!view) return todos
+        var lineIndex = inlineIndex()
+        var items = []
+        var records = new Map()
+        for (var todo of todos){
+            records.set(todo.id, todo)
+            var occurrences = InlineLines.occurrencesOf(lineIndex.linesOf(todo.id), view)
+            if (occurrences.length) items.push({ id: todo.id, isTodo: true, occurrences: occurrences })
+        }
+        for (var note of ((this.viewState as any).inlineNotes || [])){
+            if (records.has(note.id)) continue
+            records.set(note.id, note)
+            var noteOccurrences = InlineLines.occurrencesOf(lineIndex.linesOf(note.id), view)
+            if (noteOccurrences.length) items.push({ id: note.id, isTodo: false, occurrences: noteOccurrences })
+        }
+        var dated = this.datedNoteSlots()
+        var rows = todos.map(todo => ({ key: `t${todo.id}`, id: todo.id, heading: this.getFormatHeadingString(todo) }))
+        dated.forEach((slot, at) => rows.push({ key: `s${at}`, id: slot.id, heading: this.getFormatHeadingString(slot) }))
+        var plan = InlineLines.placeLines({
+            items: items,
+            rows: rows,
+            headingOfDay: this.inlineHasDays() ? (day) => this.getFormatHeadingString({ todo_due: endOfDayMs(day) }) : null,
+            prune: !!view.filter,
+        })
+        var todoLines = new Map()
+        for (var hosted of todos) if (plan.hosted.has(`t${hosted.id}`)) todoLines.set(hosted.id, plan.hosted.get(`t${hosted.id}`))
+        var slots = []
+        dated.forEach((slot, at) => {
+            if (!plan.kept.has(`s${at}`)) return
+            slots.push(plan.hosted.has(`s${at}`) ? { ...slot, inlineLines: plan.hosted.get(`s${at}`) } : slot)
+        })
+        for (var carrier of plan.carriers){
+            var record = records.get(carrier.id)
+            if (!record) continue
+            slots.push({ id: carrier.id, title: record.title, todo_due: endOfDayMs(carrier.day), note: record, carrier: true, isTodo: carrier.isTodo, inlineLines: carrier.lines })
+        }
+        // Earliest first, as noteSlots gives its slots; a carrier at the same millisecond as a slot keeps its place after it (a stable sort).
+        slots = slots.map((slot, at) => ({ slot: slot, at: at })).sort((first, second) => (first.slot.todo_due - second.slot.todo_due) || (first.at - second.at)).map(entry => entry.slot)
+        this.inlinePlan = { todoLines: todoLines, slots: slots, section: plan.section, records: records, prune: !!view.filter }
+        return view.filter ? todos.filter(todo => plan.kept.has(`t${todo.id}`)) : todos.slice()
+    }
+
+    protected drawnSlots(){
+        return this.inlinePlan ? this.inlinePlan.slots : this.datedNoteSlots()
+    }
+
+    // The lines under one row, drawn with the render's shared budget; "" for a row that hosts none, which is every row of a view without lines.
+    protected renderLinesOf(noteId, lines){
+        if (!lines || !lines.length) return ""
+        var viewState = this.viewState as any
+        return renderInlineLinesHtml(noteId, lines, { mobile: !!(viewState && viewState.isMobile), budget: viewState ? viewState.inlineDraw || null : null })
+    }
+
+    // The label of a carrier: its title alone, since a time would be the pseudo-due's 23:59, which nobody wrote. The interval view refines it.
+    protected getCarrierLabel(slot, heading){
+        return slot.title
+    }
+
+    /** drewInlineLines / getInlineSection (2.12) ***************************************************************************************************
+     * drewInlineLines: whether this render placed any line in the list - under a row or on a carrier - which the panel's empty-view peek counts as *
+     * content, as it counts the notes on dates. getInlineSection: the undated lines of notes that have no row here, with the candidates' records, *
+     * for the Notes section the panel draws after the list; null when the view draws no lines.                                                    *
+     ***********************************************************************************************************************************************/
+    public drewInlineLines(){
+        var plan = this.inlinePlan
+        return !!plan && (plan.todoLines.size > 0 || plan.slots.some(slot => slot.carrier || (slot.inlineLines && slot.inlineLines.length)))
+    }
+
+    public getInlineSection(){
+        var plan = this.inlinePlan
+        return plan ? { lines: plan.section, records: plan.records, prune: plan.prune } : null
     }
 
     /** drawnTodoLimits / getDrawnTodoLimits (2.7.1) ************************************************************************************************
@@ -713,8 +909,10 @@ abstract class BaseFormat {
         var checkboxFilter = checkboxFilterActive(quickFilters)
         var showsNothing = checkboxFilterShowsNothing(quickFilters)
         var scanning = scanOptions(this.viewState, quickFilters)
-        // The inline filter typed into the panel's search (2.12), null for the overview markdown, which never reads the typed search.
-        var inlineFilter = !isMarkdown && this.viewState ? (this.viewState as any).inlineFilter || null : null
+        // The inline view (2.12): the filter typed into the panel's search and the header button's dated lines, null for the overview markdown,
+        // which never reads the typed search and never draws a line.
+        var inlineView = !isMarkdown ? inlineViewFor(this.profile, this.viewState) : null
+        var inlineFilter = inlineView ? inlineView.filter : null
         // The overview-note markdown never renders checkbox rings (getTodoString emits a plain "- [ ] [title]"
         // list), so generating it must NOT fetch a single note body. Forcing fast here cuts that dependency:
         // the whole refreshNoteData pass - one search per profile with a noteID - fetches zero bodies. On the
@@ -746,7 +944,7 @@ abstract class BaseFormat {
         var undrawn = isMarkdown ? null
             : showsNothing ? everyRowId
             : checkboxFilter ? (fetched) => this.nonCandidateTodoIds(fetched, notebooks, notebookFilter, switches)
-            : inlineFilter ? (fetched) => this.undrawnInlineTodoIds(this.narrowTodos(fetched, notebooks, notebookFilter, switches), inlineFilter)
+            : inlineFilter ? (fetched) => this.undrawnInlineTodoIds(this.narrowTodos(fetched, notebooks, notebookFilter, switches), inlineView)
             : (fetched) => this.undrawnTodoIds(this.narrowTodos(fetched, notebooks, notebookFilter, switches))
         var todos = await getTodos(showAnyCompleted, this.profile.showNoDue, searchCriteria, fast, useCache, { fillCounts: fillCounts, priorityStart: priorityStart, viewKey: viewKey, keepMistypedRows: keepMistypedRows, storeView: storeView, ringsChangedOnly: ringsChangedOnly, undrawn: undrawn, scan: scanning.scan, scanIsCurrent: scanning.scanIsCurrent, scanPass: scanning.scanPass })
         todos = this.narrowTodos(todos, notebooks, notebookFilter, switches)
@@ -761,7 +959,9 @@ abstract class BaseFormat {
         }
         // The inline filter (2.12), after the checkbox judgement and before any drawing cap, so the cap, the footers and the calendars count the
         // narrowed list too. Without a filter the list is handed back untouched.
-        todos = narrowToInlineMatches(todos, inlineFilter)
+        todos = narrowToInlineMatches(todos, inlineView)
+        // Where this view's lines go (placeInline), and under a filter the to-dos whose row hosts none left out. Nothing at all without a view.
+        todos = this.placeInline(todos, inlineView)
         // Record the fully-filtered set so the panel can detect an empty view (the outside-results trigger)
         // without re-running the query. Kept here, the single choke point every renderHtml path passes through.
         this.lastFetchedTodos = todos
@@ -781,8 +981,8 @@ abstract class BaseFormat {
      * The ring fill's skip list under an inline filter: the cap is laid out over the rows the filter keeps, as the drawing lays it out (a row     *
      * deep in a long group that the filter keeps is drawn, so its ring is read), and the rows the filter drops are skipped too - nobody sees them. *
      ***********************************************************************************************************************************************/
-    private undrawnInlineTodoIds(narrowed, inlineFilter){
-        var shown = narrowToInlineMatches(narrowed, inlineFilter)
+    private undrawnInlineTodoIds(narrowed, inlineView){
+        var shown = narrowToInlineMatches(narrowed, inlineView)
         var ids = this.undrawnTodoIds(shown)
         var kept = new Set(shown.map(todo => todo.id))
         for (var todo of narrowed) if (!kept.has(todo.id)) ids.add(todo.id)
@@ -829,7 +1029,13 @@ abstract class BaseFormat {
         // nativeDrag is off on mobile so Android cannot start its own HTML5 drag from the long press the touch
         // gesture is built on (see renderTodoRowHtml's header and MOBILE.md 7).
         var rowMobile = !!(this.viewState && (this.viewState as any).isMobile)
-        return renderTodoRowHtml(todo, label, { mobile: rowMobile, draggable: true, nativeDrag: !rowMobile })
+        // The to-do's inline-tag lines (2.12) follow its row as a sibling block; "" without any, so the row is what it always was.
+        return renderTodoRowHtml(todo, label, { mobile: rowMobile, draggable: true, nativeDrag: !rowMobile }) + this.renderLinesOf(todo.id, this.todoLinesOf(todo.id))
+    }
+
+    // The lines a to-do row hosts in this render (placeInline), or null.
+    protected todoLinesOf(id){
+        return this.inlinePlan ? this.inlinePlan.todoLines.get(id) || null : null
     }
 
     /** getHeadingDropTarget ************************************************************************************************************************
@@ -1019,6 +1225,11 @@ abstract class BaseFormat {
     protected getFormatTodoString(todo, heading){
         return todo.title
     }
+
+    // The basic list has no days (2.12): every inline-tag line hangs under its note's row, or in the Notes section, as an undated one does.
+    protected inlineHasDays(){
+        return false
+    }
 }
 
 
@@ -1114,6 +1325,17 @@ class IntervalFormat extends BaseFormat {
         return dropDateFor(heading, this.getPlan())
     }
 
+    /** getCarrierLabel (2.12) **********************************************************************************************************************
+     * A carrier's label in a section that spans days says which day its lines are on, as a to-do's label there says its due - the date under      *
+     * Overdue and Future, the weekday in a week, the date in a month or a year. Under a day (Today, Tomorrow) it is the title alone: a to-do shows *
+     * its time there, and a carrier's would be the pseudo-due's 23:59.                                                                            *
+     ***********************************************************************************************************************************************/
+    protected getCarrierLabel(slot, heading){
+        var kind = kindOf(heading)
+        if (heading == "Overdue" || heading == "Future" || kind == "week" || kind == "month" || kind == "year") return this.getFormatTodoString(slot, heading)
+        return slot.title
+    }
+
     /** getHeadingDropEnd ***************************************************************************************************************************
      * The other end of the slice: its LAST day. It rides along on the heading (data-drop-end) purely for the between-row gesture - a drop below the  *
      * group's last row spreads from that row towards the end of the slice, and the drop day, being the FIRST day, sits before the group's own rows.  *
@@ -1157,7 +1379,7 @@ class MonthFormat extends DateFormat {
 
         var days = buildMonthGrid(anchor, weekStartsOn)
         // The notes on dates (2.11), by local day: a dot each in the day's strip, and rows in the selected day's list. An empty map without them.
-        var noteDays = slotsByDay(this.datedNoteSlots())
+        var noteDays = slotsByDay(this.drawnSlots())
         var rows = ""
         for (var index = 0; index < days.length; index += 7){
             rows += `<tr>${days.slice(index, index + 7).map(day => this.renderDayCell(day, grouped.byDate, anchor, todayKey, selectedKey, today, noteDays)).join("")}</tr>`
@@ -1242,7 +1464,7 @@ class MonthFormat extends DateFormat {
         var notes = noteDays ? noteDays.get(selectedKey) || [] : []
         // A day's rows are a group like any other, capped under the day's date (2.7.1); the heading names the drawn rows only.
         var capped = this.capTodoGroup(selectedKey, todos, limits)
-        var noteRows = notes.map(slot => this.renderSlotRow(slot, `${this.getTimeString(slot.todo_due)} - ${slot.title}`)).join("")
+        var noteRows = notes.map(slot => this.renderSlotRow(slot, slot.carrier ? slot.title : `${this.getTimeString(slot.todo_due)} - ${slot.title}`)).join("")
         var rows = todos.length || notes.length
             ? this.placeNoteRows(capped.drawn.map(todo => this.renderTodoRow(todo, `${this.getTimeString(todo.todo_due)} - ${todo.title}`)).join(""), noteRows) + capped.footer
             : `<p class="calendar-empty">Nothing due</p>`
@@ -1273,7 +1495,7 @@ class WeekFormat extends DateFormat {
 
         var days = buildWeek(anchor, weekStartsOn)
         // The notes on dates (2.11), by local day: a card each in its day's section, before or after the day's to-dos. An empty map without them.
-        var noteDays = slotsByDay(this.datedNoteSlots())
+        var noteDays = slotsByDay(this.drawnSlots())
         var sections = days.map(day => {
             var key = toISODate(day)
             var todos = grouped.byDate.get(key) || []
@@ -1355,7 +1577,7 @@ class WeekFormat extends DateFormat {
                     </div>
                     <a class="todo-title"${titleHint}>${escapeHtml(todo.title)}</a>
                 </div>
-            `
+            ` + this.renderLinesOf(todo.id, this.todoLinesOf(todo.id))
     }
 
     /** renderWeekNoteCard (2.11) *******************************************************************************************************************
@@ -1375,20 +1597,24 @@ class WeekFormat extends DateFormat {
         var total = Number(note.checkboxTotal) || 0
         var percent = total ? Math.round((Number(note.checkboxDone) || 0) / total * 100) : 0
         var progressTitle = total ? `${note.checkboxDone}/${total} checkboxes done` : "No checkboxes inside"
+        // A carrier (2.12) is marked as renderNoteRowHtml marks one, and shows no time: its pseudo-due is the day's 23:59, which nobody wrote.
+        var carrier = slot.carrier ? " -carrier" : ""
+        var isTodo = slot.carrier && slot.isTodo ? ` data-is-todo="1"` : ""
+        var time = slot.carrier ? "" : `
+                        <span class="week-card-time">${escapeHtml(this.getTimeString(slot.todo_due))}</span>`
         return `
-                <div class="todo -note -card" data-note-id="${note.id}"
+                <div class="todo -note -card${carrier}" data-note-id="${note.id}"${isTodo}
                     onmousedown="onNoteRowMouseDown(event, '${note.id}')"
                     onclick="onNoteRowClicked(event, '${note.id}')"
                     ondblclick="onRowDoubleClicked(event, '${note.id}')"
                     oncontextmenu="onNoteContextMenu(event, '${note.id}')">
                     <div class="week-card-head">
-                        <span class="note-progress${total ? "" : " -empty"}" style="--percent: ${percent};" title="${escapeHtml(progressTitle)}"></span>
-                        <span class="week-card-time">${escapeHtml(this.getTimeString(slot.todo_due))}</span>
+                        <span class="note-progress${total ? "" : " -empty"}" style="--percent: ${percent};" title="${escapeHtml(progressTitle)}"></span>${time}
                         ${notebookString}
                     </div>
                     <a class="todo-title"${titleHint}>${escapeHtml(note.title)}</a>
                 </div>
-            `
+            ` + this.renderLinesOf(slot.id, slot.inlineLines)
     }
 }
 
@@ -1462,8 +1688,12 @@ export async function fetchSectionNotes(profile, viewState, range?){
         : null
     // The inline filter (2.12): on the note store the section is read by the ids of the notes with a matching line (inlineIds), so a match older
     // than the newest notesLimit is found; on the search and the listing the rows read are narrowed below. Without a filter, no option at all.
-    var inlineFilter = viewState ? viewState.inlineFilter || null : null
-    var inlineIds = inlineIdsFor(inlineFilter)
+    var inlineView = inlineViewFor(profile, viewState)
+    var inlineFilter = inlineView ? inlineView.filter : null
+    // The carriers' read (fetchInlineNotes) asks for every note with a line this view draws, filter or not, by the same id set.
+    var carrierRead = !!(viewState && viewState.inlineCarrierRead && inlineView)
+    var inlineIds = carrierRead ? { key: `carriers|${InlineTagRules.filterKey(inlineFilter)}|g${inlineIndexGeneration()}${inlineViewKey(inlineView)}`, ids: new Set(inlineMatchingNoteIds(inlineView)) }
+        : inlineIdsFor(inlineFilter, inlineView)
     var fetched = await getNotes(searchCriteria, fast, useCache, { range: noteRange, fillCounts: fillCounts, priorityStart: 0, viewKey: notesViewKey, keepMistypedRows: viewState ? !!viewState.keepMistypedRows : false, limit: notesLimit, listingNotebooks: listingNotebooks, storeView: storeView, ringsChangedOnly: viewState ? viewState.ringsChangedOnly || null : null, scan: scanning.scan, scanFilters: scanning.scan ? quickFilters : null, scanIsCurrent: scanning.scanIsCurrent, scanPass: scanning.scanPass, undrawn: showsNothing ? everyRowId : null, ...(inlineIds ? { inlineIds: inlineIds } : {}) })
     var notes = fetched.notes
     for (var note of notes){
@@ -1486,14 +1716,14 @@ export async function fetchSectionNotes(profile, viewState, range?){
         // The limit keeps the most recently updated of the notes that pass, in the order the store and the listing keep them (newest first, then
         // the id descending), and anything past it is "more" - as is whatever the search's bound left unread (fetched.more). The inline filter
         // (2.12) narrows them first, after the judgement and before the limit, as it does the to-dos.
-        notes = narrowToInlineMatches(judged.shown, inlineFilter).sort((first, second) => (second.user_updated_time - first.user_updated_time) || (first.id < second.id ? 1 : first.id > second.id ? -1 : 0))
+        notes = narrowSectionNotes(judged.shown, inlineView, carrierRead).sort((first, second) => (second.user_updated_time - first.user_updated_time) || (first.id < second.id ? 1 : first.id > second.id ? -1 : 0))
         if (notesLimit && notes.length > notesLimit && !fetched.ranged){
             more = true
             notes = notes.slice(0, notesLimit)
         }
     } else {
         // No checkbox filter: the inline filter (2.12) alone, on the rows the fetch read (on the store already only the matching ones).
-        notes = narrowToInlineMatches(notes, inlineFilter)
+        notes = narrowSectionNotes(notes, inlineView, carrierRead)
     }
     if (viewState && viewState.sort){
         notes.sort(itemComparator(viewState.sort))
@@ -1502,6 +1732,23 @@ export async function fetchSectionNotes(profile, viewState, range?){
     // alone, so "show more" can raise the bound, and the view is not empty to the "Results outside current filters" peek, which reads this "".
     var footerOnly = !notes.length && checkboxFilter && more
     return { notes: notes, more: more, footerOnly: footerOnly, checkboxFilter: checkboxFilter, notesLimit: notesLimit }
+}
+
+// The section's inline narrowing (2.12): the filter's, or for the carriers' read every note with a line this view draws.
+function narrowSectionNotes(notes, inlineView, carrierRead){
+    if (!carrierRead) return narrowToInlineMatches(notes, inlineView)
+    return notes.filter(note => inlineLinesMatching(note.id, inlineView).length > 0)
+}
+
+/** fetchInlineNotes (2.12) *************************************************************************************************************************
+ * The notes that bring their inline-tag lines into this render (decision 7): every note with a line the view draws, read by the Notes section's   *
+ * own fetch - so the notebook filter, the excluded notebooks, the rest of the typed search (on the search path the rows the search answered,       *
+ * narrowed) and the checkbox filters still hide a note with its lines - but whatever the profile's "Show regular notes" says and, on the note      *
+ * store, by the ids of those notes rather than the newest notesLimit, so a match past the 1,000 newest is found. null when the view draws no line. *
+ ***************************************************************************************************************************************************/
+export async function fetchInlineNotes(profile, viewState){
+    if (!inlineViewFor(profile, viewState)) return null
+    return await fetchSectionNotes(profile, { ...viewState, inlineCarrierRead: true })
 }
 
 /** renderNotesMoreFooter (2.11) ********************************************************************************************************************
@@ -1528,6 +1775,8 @@ function renderNotesMoreFooter(fetched){
 export async function renderNotesSection(profile, viewState){
     var fetched = await fetchSectionNotes(profile, viewState)
     var notes = fetched.notes
+    // A view that draws inline-tag lines (2.12) draws its section with them; every other view takes the path below, untouched.
+    if (viewState && viewState.inlineSection) return renderInlineNotesSection(fetched, viewState.inlineSection, viewState)
     if (!notes.length && !fetched.footerOnly) return ""
     // The row markup lives in the shared renderNoteRowHtml so the read-only "results outside current filters"
     // peek can reuse it for its note items. isMobile is carried in the view state (see panel.ts) and drops the
@@ -1536,6 +1785,40 @@ export async function renderNotesSection(profile, viewState){
     var mobile = !!(viewState && viewState.isMobile)
     var rows = notes.map(note => renderNoteRowHtml(note, { mobile: mobile })).join("")
     var moreFooter = renderNotesMoreFooter(fetched)
+    return `
+        <section class="notes-section">
+            <h2>Notes</h2>
+            ${rows}
+            ${moreFooter}
+        </section>
+    `
+}
+
+/** renderInlineNotesSection (2.12) *****************************************************************************************************************
+ * The Notes section of a view that draws inline-tag lines: the notes' undated lines that found no row in the list (getInlineSection) hang under the *
+ * note's own row here, and under a filter a row that hosts none is not drawn (decision 2). A note with such lines and no row here - the profile    *
+ * hides its notes, draws them on their days, or the note is past the newest 1,000 - gets a CARRIER at the end of the section, which then exists for *
+ * its carriers alone. `fetched` is the section's own read, or null when the profile draws no Notes section; "" when nothing is left to draw.         *
+ ***************************************************************************************************************************************************/
+export function renderInlineNotesSection(fetched, inline, viewState){
+    var mobile = !!(viewState && viewState.isMobile)
+    var budget = viewState ? viewState.inlineDraw || null : null
+    var pending = new Map(inline.lines)
+    var rows = ""
+    for (var note of fetched ? fetched.notes : []){
+        var lines = pending.get(note.id) || null
+        pending.delete(note.id)
+        if (inline.prune && !lines) continue
+        rows += renderNoteRowHtml(note, { mobile: mobile }) + renderInlineLinesHtml(note.id, lines, { mobile: mobile, budget: budget })
+    }
+    pending.forEach((lines, id) => {
+        var record = inline.records.get(id)
+        if (!record) return
+        rows += renderNoteRowHtml(record, { mobile: mobile, carrier: true }) + renderInlineLinesHtml(id, lines, { mobile: mobile, budget: budget })
+    })
+    var footerOnly = !!(fetched && fetched.footerOnly)
+    if (!rows && !footerOnly) return ""
+    var moreFooter = fetched ? renderNotesMoreFooter(fetched) : ""
     return `
         <section class="notes-section">
             <h2>Notes</h2>

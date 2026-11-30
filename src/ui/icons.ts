@@ -50,6 +50,10 @@ export var icons = {
     // 16px and one poking past the corners left stray pixels; corner to corner reads as "crossed out". The bar is
     // wound WITH the outer square, so where it overlaps the outline the winding stays nonzero and nothing is cut.
     checkboxNone: svgIcon("M6 3h12a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3zM6 5a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1zM3.79 18.79 18.79 3.79 20.21 5.21 5.21 20.21z"),
+    // The header button "Dated inline tag lines" (2.12): a hash sign, the mark an inline tag most often starts with. Four 2-unit bars, the
+    // thickness of the quick filters' outlines, in one path: two uprights leaning right and two crossbars, all wound the same way, so where
+    // they cross the nonzero rule keeps them filled and the glyph reads as one sign beside the four squares and circles.
+    inlineTag: svgIcon("M9 3h2L9 21H7zM15 3h2l-2 18h-2zM4 8h16v2H4zM4 14h16v2H4z"),
 }
 
 /** iconButton **************************************************************************************************************************************

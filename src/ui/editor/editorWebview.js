@@ -11,6 +11,7 @@ let showCompletedNoDueCheckbox = document.getElementById("showCompletedNoDueChec
 let showOpenCheckboxesCheckbox = document.getElementById("showOpenCheckboxesCheckbox")
 let showDoneCheckboxesCheckbox = document.getElementById("showDoneCheckboxesCheckbox")
 let showNoCheckboxesCheckbox = document.getElementById("showNoCheckboxesCheckbox")
+let showInlineLinesCheckbox = document.getElementById("showInlineLinesCheckbox")
 let showNotesCheckbox = document.getElementById("showNotesCheckbox")
 let notesOnCreatedCheckbox = document.getElementById("notesOnCreatedCheckbox")
 let notesOnUpdatedCheckbox = document.getElementById("notesOnUpdatedCheckbox")
@@ -43,6 +44,7 @@ showCompletedNoDueCheckbox.addEventListener("change", saveProfileData)
 showOpenCheckboxesCheckbox.addEventListener("change", saveProfileData)
 showDoneCheckboxesCheckbox.addEventListener("change", saveProfileData)
 showNoCheckboxesCheckbox.addEventListener("change", saveProfileData)
+showInlineLinesCheckbox.addEventListener("change", saveProfileData)
 showNotesCheckbox.addEventListener("change", saveProfileData)
 notesOnCreatedCheckbox.addEventListener("change", saveProfileData)
 notesOnUpdatedCheckbox.addEventListener("change", saveProfileData)
@@ -82,6 +84,9 @@ function loadProfileData() {
         showOpenCheckboxesCheckbox.checked = profileObject["showOpenCheckboxes"] !== false
         showDoneCheckboxesCheckbox.checked = profileObject["showDoneCheckboxes"] !== false
         showNoCheckboxesCheckbox.checked = profileObject["showNoCheckboxes"] !== false
+        // The header button "Dated inline tag lines" (2.12) defaults to released, so a profile object without it reads as released. Carried
+        // whatever the Inline tags setting says, so an editor Save never resets what "Save view into" wrote.
+        showInlineLinesCheckbox.checked = profileObject["showInlineLines"] === true
         showNotesCheckbox.checked = profileObject["showNotes"]
         // The notes on dates (2.11) default to off, so a profile object without them - one written before they existed - reads as off.
         notesOnCreatedCheckbox.checked = profileObject["notesOnCreated"] === true
@@ -118,6 +123,7 @@ function saveProfileData(){
         "showOpenCheckboxes": showOpenCheckboxesCheckbox.checked,
         "showDoneCheckboxes": showDoneCheckboxesCheckbox.checked,
         "showNoCheckboxes": showNoCheckboxesCheckbox.checked,
+        "showInlineLines": showInlineLinesCheckbox.checked,
         "showNotes": showNotesCheckbox.checked,
         "notesOnCreated": notesOnCreatedCheckbox.checked,
         "notesOnUpdated": notesOnUpdatedCheckbox.checked,

@@ -821,7 +821,10 @@ function onNoteContextMenu(event, noteID){
         if (IS_MOBILE) openNotebookOverlay('moveNotes', { noteIDs: [noteID] })
         else void webviewApi.postMessage(['moveToNotebookClicked', [noteID]]);
     } else {
-        showNoteContextMenu(event, noteID, false)
+        // A to-do's carrier (2.12) is drawn as a note row so its inline-tag lines have somewhere to hang, and says it is a to-do (data-is-todo),
+        // so its menu is the to-do's. Read off the row the press is in, which the long press's synthetic event reaches as well.
+        var carrierRow = event.target.closest ? event.target.closest('.todo[data-note-id]') : null
+        showNoteContextMenu(event, noteID, !!(carrierRow && carrierRow.dataset && carrierRow.dataset.isTodo === '1'))
     }
 }
 
@@ -1479,7 +1482,7 @@ function betweenGroupInfo(row){
 // eligible row at all. `before` is true in the top band (insert above the row), false in the bottom band (insert below).
 function betweenTargetAt(element, clientY){
     var row = (element && element.closest) ? element.closest('.todo[data-todo-id]') : null
-    if (!row) return null
+    if (!row) return inlineLinesTargetAt(element)
     var info = betweenGroupInfo(row)
     if (!info) return null
     var rect = row.getBoundingClientRect()
@@ -1493,15 +1496,27 @@ function betweenTargetAt(element, clientY){
     return null                                                    // the inert middle: keep today's behaviour (nothing)
 }
 
+// A block of inline-tag lines (2.12) hangs under its row and is no row itself: a drop over it lands AFTER the row above, as the gap below that
+// row would, with that gap's own refusals (a group without between-drops, the last drawn row of a capped group). Anything else that is not a
+// to-do row is no target, as before. The touch drag gets the same answer from its row index, which gives the block's band to the row above it.
+function inlineLinesTargetAt(element){
+    var lines = (element && element.closest) ? element.closest('.inline-lines') : null
+    var host = lines ? lines.previousElementSibling : null
+    if (!host || !host.matches || !host.matches('.todo[data-todo-id]')) return null
+    var info = betweenGroupInfo(host)
+    if (!info || capFooterFollows(host)) return null
+    return { row: host, before: false, groupDate: info.groupDate, groupEndDate: info.groupEndDate }
+}
+
 // Whether the row is the last one a capped to-do group draws (2.7.1): the group's own cap footer - a p.notes-more-message whose button names the
 // group (data-todo-group) - is its next sibling. The gap below it is not the group's end - the rows the cap left out follow it - so a drop there
 // would land beyond the cap and vanish from the list, and its bottom band is inert, on the desktop drag and the touch drag alike. The footer that
 // stands in for whole groups left out names none: the group above it is drawn whole, and the gap below its last row is that group's end. The Notes
 // section's footer sits inside its own section, never beside a to-do row. A group's notes drawn after its to-dos (notes on dates, 2.11) sit
-// between its last to-do row and its footer, so they are stepped over.
+// between its last to-do row and its footer, so they are stepped over - and so are the blocks of inline-tag lines (2.12) under any of them.
 function capFooterFollows(row){
     var next = row ? row.nextElementSibling : null
-    while (next && next.classList && next.classList.contains('todo') && next.dataset && next.dataset.noteId) next = next.nextElementSibling
+    while (next && next.classList && ((next.classList.contains('todo') && next.dataset && next.dataset.noteId) || next.classList.contains('inline-lines'))) next = next.nextElementSibling
     return !!(next && next.classList && next.classList.contains('notes-more-message') && next.querySelector('[data-todo-group]'))
 }
 
@@ -2464,6 +2479,32 @@ async function onShowMoreTodoGroupsClicked(){
 async function onQuickFilterClicked(filterName){
     savedTodosScrollTop = 0
     await webviewApi.postMessage(['quickFilterToggled', String(filterName || '')]);
+}
+
+/** onInlineLinesToggled (2.12) *********************************************************************************************************************
+ * The header button "Dated inline tag lines" (getInlineLinesButtonHTML in panel.ts), pressed: a change of view like a quick filter's, so the list  *
+ * starts at the top and the plugin draws the new pressed state.                                                                                    *
+ ***************************************************************************************************************************************************/
+async function onInlineLinesToggled(){
+    savedTodosScrollTop = 0
+    await webviewApi.postMessage(['inlineLinesToggled']);
+}
+
+/** Inline-tag lines (2.12) *************************************************************************************************************************
+ * A line drawn under a row of the list (renderInlineLinesHtml in formats.ts) is not a row: it carries no .todo class and no row id, so selection,   *
+ * the drag, the long press and the context menus pass it by, and it has exactly two actions of its own. A click on the line opens its note at that *
+ * line (the host's openInlineLine: on the desktop's Markdown editor the cursor lands on it); a click on its box sets the box in the note to what   *
+ * the box now shows - set, never toggle, so a repeat is harmless - and the host repaints from the patched index, which draws the same state, so    *
+ * nothing flickers. The box's own click is stopped in the markup, so a tick never also opens the note; the guard below is the belt to that. A tap   *
+ * on mobile is the same click, and a long press on a line opens nothing (the long-press adapter only knows rows, headings and the sync button).    *
+ ***************************************************************************************************************************************************/
+function onInlineLineClicked(event, noteID, n){
+    if (event && event.target && event.target.classList && event.target.classList.contains('inline-line-box')) return
+    void webviewApi.postMessage(['inlineLineClicked', String(noteID || ''), Number(n)])
+}
+
+function onInlineLineChecked(noteID, n, checked){
+    void webviewApi.postMessage(['inlineLineChecked', String(noteID || ''), Number(n), !!checked])
 }
 
 /** Custom dropdowns ********************************************************************************************************************************
@@ -4814,6 +4855,13 @@ var EDITOR_FORM_HTML = `
         </section>
     </fieldset>
     <fieldset>
+        <legend>Inline tags</legend>
+        <section>
+            <input type="checkbox" id="showInlineLinesCheckbox" name="showInlineLines">
+            <label for="showInlineLinesCheckbox">Show dated inline tag lines on their days</label>
+        </section>
+    </fieldset>
+    <fieldset>
         <legend>Notes</legend>
         <section>
             <input type="checkbox" id="showNotesCheckbox" name="showNotes">
@@ -4922,7 +4970,7 @@ var EDITOR_FORM_HTML = `
 // Every editor field id, so the form can be wired and serialized without repeating the list.
 var EDITOR_TEXT_IDS = ['nameInput', 'sortOrderInput', 'searchCriteriaInput', 'noteIDInput', 'panelSearchInput', 'maxDotsPerDayInput']
 var EDITOR_SELECT_IDS = ['notesPositionSelect', 'notebookSelect', 'sortFieldSelect', 'sortDirectionSelect', 'displayFormatSelect', 'yearFormatSelect', 'monthFormatSelect', 'dayFormatSelect', 'weekdayFormatSelect', 'weekStartsOnSelect']
-var EDITOR_CHECK_IDS = ['showCompletedPastCheckbox', 'showCompletedTodayCheckbox', 'showCompletedFutureCheckbox', 'showCompletedNoDueCheckbox', 'showOpenCheckboxesCheckbox', 'showDoneCheckboxesCheckbox', 'showNoCheckboxesCheckbox', 'showNotesCheckbox', 'notesOnCreatedCheckbox', 'notesOnUpdatedCheckbox', 'showNoDueCheckbox', 'timeIs12HourCheckbox', 'noDueDatesAtEndCheckbox']
+var EDITOR_CHECK_IDS = ['showCompletedPastCheckbox', 'showCompletedTodayCheckbox', 'showCompletedFutureCheckbox', 'showCompletedNoDueCheckbox', 'showOpenCheckboxesCheckbox', 'showDoneCheckboxesCheckbox', 'showNoCheckboxesCheckbox', 'showInlineLinesCheckbox', 'showNotesCheckbox', 'notesOnCreatedCheckbox', 'notesOnUpdatedCheckbox', 'showNoDueCheckbox', 'timeIs12HourCheckbox', 'noDueDatesAtEndCheckbox']
 
 function editorField(id){ return document.getElementById(id) }
 
@@ -4964,6 +5012,8 @@ function populateEditorForm(profile){
     editorField('showOpenCheckboxesCheckbox').checked = profile['showOpenCheckboxes'] !== false
     editorField('showDoneCheckboxesCheckbox').checked = profile['showDoneCheckboxes'] !== false
     editorField('showNoCheckboxesCheckbox').checked = profile['showNoCheckboxes'] !== false
+    // Off unless the profile says so (2.12): the header button "Dated inline tag lines", as editorWebview.js reads it.
+    editorField('showInlineLinesCheckbox').checked = profile['showInlineLines'] === true
     editorField('showNotesCheckbox').checked = profile['showNotes']
     // Off unless the profile says so, as editorWebview.js reads them (2.11).
     editorField('notesOnCreatedCheckbox').checked = profile['notesOnCreated'] === true
@@ -5000,6 +5050,7 @@ function serializeEditorForm(){
         'showOpenCheckboxes': editorField('showOpenCheckboxesCheckbox') ? editorField('showOpenCheckboxesCheckbox').checked : true,
         'showDoneCheckboxes': editorField('showDoneCheckboxesCheckbox') ? editorField('showDoneCheckboxesCheckbox').checked : true,
         'showNoCheckboxes': editorField('showNoCheckboxesCheckbox') ? editorField('showNoCheckboxesCheckbox').checked : true,
+        'showInlineLines': editorField('showInlineLinesCheckbox') ? editorField('showInlineLinesCheckbox').checked : false,
         'showNotes': editorField('showNotesCheckbox') ? editorField('showNotesCheckbox').checked : false,
         'notesOnCreated': editorField('notesOnCreatedCheckbox') ? editorField('notesOnCreatedCheckbox').checked : false,
         'notesOnUpdated': editorField('notesOnUpdatedCheckbox') ? editorField('notesOnUpdatedCheckbox').checked : false,

@@ -23,7 +23,11 @@ import {
     customCheckboxColorSettingKey,
     customProgressColorSettingKey,
     customDividerColorSettingKey,
+    getInlineTagColours,
 } from "./settings"
+import { isInlineTagsEnabled } from "./inlineTagIndex"
+// The inline-tag chips' stylesheet (2.12): cssFor in the shared rules module, the one source the panel, the editor and the viewer draw them by.
+const InlineTagRules = require("./inlineTags")
 
 /** THEME_PRESETS ***********************************************************************************************************************************
  * The colours of Joplin's own built-in themes, resolved after Joplin's theme inheritance and derived-colour computation. Most keys match Joplin's   *
@@ -148,5 +152,14 @@ export async function buildThemeCss(): Promise<string> {
         decls.push("--cockpit-completed-decoration:line-through")
     }
 
-    return `:root{${decls.join(";")}}`
+    // Inline tags (2.12), in every mode while the setting is on, and nothing at all while it is off: the box of a line in the list is a square in
+    // the theme's blue - the link colour, which is a blue in every preset and in Joplin's own themes, so "Match Joplin" follows Joplin - and the
+    // tags are chips in the colours of the four colour settings. Both come before the user's custom CSS, which still wins.
+    var inlineCss = ""
+    if (isInlineTagsEnabled()) {
+        decls.push("--cockpit-inline-box-color:var(--cockpit-url-color, #2D6BDC)")
+        inlineCss = InlineTagRules.cssFor(await getInlineTagColours())
+    }
+
+    return `:root{${decls.join(";")}}${inlineCss}`
 }

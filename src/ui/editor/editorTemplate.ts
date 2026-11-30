@@ -181,6 +181,13 @@ export var editorTemplate = `
         </section>
     </fieldset>
     <fieldset>
+        <legend>Inline tags</legend>
+        <section>
+            <input type="checkbox" id="showInlineLinesCheckbox" name="showInlineLines">
+            <label for="showInlineLinesCheckbox">Show dated inline tag lines on their days</label>
+        </section>
+    </fieldset>
+    <fieldset>
         <legend>Notes</legend>
         <section>
             <input type="checkbox" id="showNotesCheckbox" name="showNotes">

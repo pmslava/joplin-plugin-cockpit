@@ -1055,6 +1055,103 @@ h2.-selected {
     background: var(--cockpit-background-color2, #181A1D);
 }
 
+/* Inline-tag lines (2.12): a note's tagged lines drawn under its row, when a filter for them is typed or the header
+ * button "Dated inline tag lines" is pressed. The block starts at the row title's left edge (the row's 6px padding, the
+ * circle and the row's 7px gap) and carries no notebook pill, so the text has the row's whole width; it wraps up to three
+ * lines and reads a step dimmer than a row title, so the rows stay the list's skeleton. A line is no row: it never takes
+ * the row hover, the selection or the grab cursor. The tags inside are the chips buildThemeCss emits from the colour
+ * settings (.cockpit-itag, cssFor in inlineTags.js); the user's custom CSS still wins over all of it. */
+.inline-lines {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    margin: -3px 0 3px;
+    padding: 0 6px 0 calc(6px + var(--cockpit-circle-size) + 7px);
+}
+
+.inline-line {
+    display: flex;
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 6px;
+    margin: 0 -3px;
+    padding: 1px 3px;
+    border-radius: 3px;
+    font-size: 0.92em;
+    line-height: 1.45;
+    color: var(--cockpit-color2, var(--cockpit-color, inherit));
+    opacity: 0.82;
+    cursor: pointer;
+    user-select: none;
+}
+
+.inline-line:hover {
+    opacity: 1;
+    background-color: var(--cockpit-background-color-hover-dim3, rgba(127, 127, 127, 0.12));
+}
+
+/* A ticked line is dimmed, as the completed to-dos' own setting can dim them, without a strike that would hide the tags. */
+.inline-line.-done {
+    opacity: 0.5;
+}
+
+.inline-line-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+}
+
+/* The box of a line that has one: a small rounded SQUARE in the theme's blue (--cockpit-inline-box-color, emitted by
+ * buildThemeCss from the link colour), never the to-dos' circle, so a checkbox inside a note is told from a to-do at a
+ * glance - the same circles-for-to-dos, squares-for-checkboxes language as the quick-filter icons. Ticked, it fills with
+ * the blue and the tick is knocked out of it in the panel's own background colour. Centred on the first text line. */
+.inline-line-box {
+    -webkit-appearance: none;
+    appearance: none;
+    position: relative;
+    flex-shrink: 0;
+    width: 12px;
+    height: 12px;
+    margin: calc((1.45em - 12px) / 2) 0 0;
+    font-size: inherit;
+    border: 1.5px solid var(--cockpit-inline-box-color, #2D6BDC);
+    border-radius: 3px;
+    background-color: transparent;
+    cursor: pointer;
+}
+
+.inline-line-box:checked {
+    background-color: var(--cockpit-inline-box-color, #2D6BDC);
+}
+
+.inline-line-box:checked::after {
+    content: "";
+    position: absolute;
+    left: 3px;
+    top: 0;
+    width: 3px;
+    height: 6px;
+    border: solid var(--cockpit-background-color2, #181A1D);
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
+}
+
+.inline-lines-more {
+    margin: 0;
+    padding: 0 3px;
+    font-size: 0.85em;
+    color: var(--cockpit-color-faded, #999999);
+}
+
+/* Under a week planner card the title starts at the card's own padding, not after a circle. */
+.week-day > .inline-lines {
+    padding-left: 10px;
+}
+
 /* The context menu of a to-do or note row */
 #noteContextMenu {
     position: fixed;
@@ -1617,6 +1714,12 @@ table {
  * above they grow their tap area vertically only (24 inside the pill's border, + 14), never into a neighbour. */
 .cockpit-mobile .quick-filter { position: relative; }
 .cockpit-mobile .quick-filter::after { content: ""; position: absolute; inset: -7px 0; }
+
+/* An inline-tag line's box (2.12) is a finger's target on mobile: a larger square, and a transparent hit area around it
+ * (::before - ::after draws the tick) so a tap near it ticks rather than opening the note. */
+.cockpit-mobile .inline-line-box { width: 16px; height: 16px; margin-top: calc((1.45em - 16px) / 2); }
+.cockpit-mobile .inline-line-box::before { content: ""; position: absolute; inset: -8px; }
+.cockpit-mobile .inline-line-box:checked::after { left: 4.5px; top: 1px; width: 4px; height: 8px; }
 
 /* The two icon-only create buttons in the profile row sit directly against each other (and the profile
  * dropdown) with only a 4px gap, so the full -7px square overlay would overlap the neighbour and occlude
