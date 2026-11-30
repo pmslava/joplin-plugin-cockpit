@@ -8,6 +8,7 @@ import { applyTodoCompletionOverrides, mergeOptimisticNotes, mergeOptimisticTodo
 import { EXCLUDED_NOTEBOOK_IDS_KEY, buildExclusionClauses, excludedDescendantIdSet, parseExcludedIds } from './exclusion';
 import { countData } from './instrument';
 import { applyLocalWrite, ensureBuilt as ensureStoreBuilt, getModel as getStoreModel, isAvailable as isStoreAvailable, isReady as isStoreReady } from './noteStore';
+import { isInlineTagsEnabled, offerBody } from './inlineTagIndex';
 
 /** Excluded notebooks *****************************************************************************************************************************
  * The "Excluded notebooks" feature evaluates exclusion by notebook ID (the hidden excludedNotebookIds setting is the single source of truth). Two      *
@@ -991,7 +992,11 @@ export async function attachCheckboxCounts(items, fast?, priorityStart?, changed
             await Promise.all(stale.slice(index, index + bodyFetchChunk).map(async item => {
                 try {
                     countData('bodies')
-                    var note = await joplin.data.get(['notes', item.id], { fields: ['body'] })
+                    // With inline tags on (2.12) the read also asks whether the body is still encrypted, and the body goes to the inline-tag index
+                    // as well (offerBody), so the index never reads this version of the note again. Off, the read is the one it always was.
+                    var inline = isInlineTagsEnabled()
+                    var note = await joplin.data.get(['notes', item.id], { fields: inline ? ['body', 'encryption_applied'] : ['body'] })
+                    if (inline) offerBody(item.id, item.user_updated_time, note.body, !!Number(note.encryption_applied))
                     var counts = countCheckboxes(note.body)
                     checkboxCounts.set(item.id, { stamp: item.user_updated_time, done: counts.done, total: counts.total })
                 } catch (error) {
@@ -1005,6 +1010,16 @@ export async function attachCheckboxCounts(items, fast?, priorityStart?, changed
         item.checkboxDone = counts ? counts.done : 0
         item.checkboxTotal = counts ? counts.total : 0
     }
+}
+
+/** recordCheckboxCounts (2.12) *********************************************************************************************************************
+ * The other half of "one body, two readers": a body the inline-tag index read for itself (inlineTagIndex.ts) fills the ring cache too, under the   *
+ * same stamp a ring read would have used (the note's user_updated_time as the store held it), so a render after the index's pass reads no body for *
+ * a ring either. A body that is still encrypted is not handed here, so the ring keeps whatever its own read gives it.                              *
+ ***************************************************************************************************************************************************/
+export function recordCheckboxCounts(id, stamp, body){
+    var counts = countCheckboxes(body)
+    checkboxCounts.set(id, { stamp: stamp, done: counts.done, total: counts.total })
 }
 
 /** countCheckboxes *********************************************************************************************************************************

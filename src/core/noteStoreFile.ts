@@ -27,6 +27,13 @@
  * file, a file that cannot be read, one that does not parse (which is removed, so it costs nothing at the next launch either), another format,     *
  * another plugin version, another client, another app version, a malformed one. Any of those but the unparsable one is left in place: the first    *
  * save of the session replaces it. Whether the content is still TRUE is not this file's question; noteStore.ts asks the change feed (restoreRun).  *
+ *                                                                                                                                                  *
+ * A SECOND FILE (2.12): the inline-tag index (inlineTagIndex.ts) keeps <dataDir>/inlineTags.v1.json beside the mirror, under the same rules -      *
+ * desktop only, the same one answer to "can this app keep a file", the same atomic and queued write, the same removal of an unparsable file. So    *
+ * the reading, writing and removing are written once, for a file the caller names (readDataFile, writeDataFile, removeDataFile), and each file     *
+ * keeps only its own shape check. The index's file is { format: 1, pluginVersion, clientId, syntaxKey, notes }: no app version and no cursor,      *
+ * because a restored entry is trusted only while its stamp equals the note store's (see inlineTagIndex.ts); the syntax key, because lines found by *
+ * other patterns are no answer under these.                                                                                                        *
  ***************************************************************************************************************************************************/
 
 /** Imports ****************************************************************************************************************************************/
@@ -36,18 +43,21 @@ import { appVersionText, isMobile, requireNodeModule } from "./platform";
 /** Constants **************************************************************************************************************************************/
 export const storeFileName = "noteStore.v1.json"
 export const storeFileFormat = 1
+// The inline-tag index's file (2.12), beside the mirror, and its format.
+export const inlineTagsFileName = "inlineTags.v1.json"
+export const inlineTagsFileFormat = 1
 // The running plugin's version, from the manifest webpack bundles in: a file written by any other version is not restored.
 export const pluginVersion = String(require("../manifest.json").version)
 
 /** State ******************************************************************************************************************************************/
-// The one answer to "can this app keep a file, where, and for whom": the promise of { fs, directory, path, temporaryPath, clientId, appVersion }, or
+// The one answer to "can this app keep a file, where, and for whom": the promise of { fs, directory, separator, path, clientId, appVersion }, or
 // of null. Taken on the first ask.
 var accessRead = null
 // The write in progress, which the next one queues behind.
 var writeQueue: Promise<any> = Promise.resolve()
 
 /** storeFileAccess *********************************************************************************************************************************
- * Whether this app can keep the store's file, where, and who writes it: { fs, directory, path, temporaryPath, clientId, appVersion }, or null on   *
+ * Whether this app can keep the store's file, where, and who writes it: { fs, directory, separator, path, clientId, appVersion }, or null on       *
  * mobile, without fs-extra, or when the data directory cannot be had. A clientId that cannot be read is "", and so is an app version: a file then  *
  * records "" and is restored only by a launch that reads "" too. Asked once per session; never rejects.                                            *
  ***************************************************************************************************************************************************/
@@ -73,7 +83,7 @@ async function openFileAccess(){
             // No such setting in this app: the file records "", and the check below compares "" with "".
         }
         var appVersion = await appVersionText()
-        return { fs: fs, directory: directory, path: filePath, temporaryPath: filePath + ".tmp", clientId: clientId, appVersion: appVersion }
+        return { fs: fs, directory: directory, separator: separator, path: filePath, clientId: clientId, appVersion: appVersion }
     } catch (error) {
         console.warn("Cockpit: the note store's file cannot be kept in this app, so the store is built at every launch", error)
         return null
@@ -84,20 +94,9 @@ async function openFileAccess(){
  * The saved store, read and checked for shape (see the README): { content } or { reason }. An unparsable file is removed. Never rejects.           *
  ***************************************************************************************************************************************************/
 export async function readStoreFile(access){
-    var text
-    try {
-        text = await access.fs.readFile(access.path, "utf8")
-    } catch (error) {
-        return { reason: error && error.code === "ENOENT" ? "no saved store" : "unreadable file" }
-    }
-    var content
-    try {
-        content = JSON.parse(text)
-    } catch (error) {
-        await removeStoreFile(access)
-        return { reason: "unparsable file" }
-    }
-    if (!content || typeof content !== "object") return { reason: "malformed file" }
+    var read = await readDataFile(access, access.path, "no saved store")
+    if (!read.content) return { reason: read.reason }
+    var content = read.content
     if (content.format !== storeFileFormat) return { reason: "other format" }
     if (content.pluginVersion !== pluginVersion) return { reason: "other plugin version" }
     if (content.clientId !== access.clientId) return { reason: "another client" }
@@ -111,24 +110,84 @@ export async function readStoreFile(access){
  * the size of the file it left; rejects when any step fails, leaving the previous file as it was.                                                  *
  ***************************************************************************************************************************************************/
 export function writeStoreFile(access, text){
+    return writeDataFile(access, access.path, text)
+}
+
+/** inlineTagsFilePath / readInlineTagsFile / writeInlineTagsFile (2.12) ****************************************************************************
+ * The inline-tag index's file, beside the mirror. A read answers { content } or { reason }, and refuses the WHOLE file for another format, another *
+ * plugin version, another client or another syntax key (the patterns its lines were found by), or for notes that are not an array; whether each    *
+ * entry is still true is the index's question, which it asks of the note store's stamps. An unparsable file is removed, as the mirror's is. Never  *
+ * rejects.                                                                                                                                         *
+ ***************************************************************************************************************************************************/
+export function inlineTagsFilePath(access){
+    return access.directory + (access.separator || "/") + inlineTagsFileName
+}
+
+export async function readInlineTagsFile(access, syntaxKey){
+    var read = await readDataFile(access, inlineTagsFilePath(access), "no saved index")
+    if (!read.content) return { reason: read.reason }
+    var content = read.content
+    if (content.format !== inlineTagsFileFormat) return { reason: "other format" }
+    if (content.pluginVersion !== pluginVersion) return { reason: "other plugin version" }
+    if (content.clientId !== access.clientId) return { reason: "another client" }
+    if (content.syntaxKey !== syntaxKey) return { reason: "other syntax" }
+    if (!Array.isArray(content.notes)) return { reason: "malformed file" }
+    return { content: content }
+}
+
+export function writeInlineTagsFile(access, text){
+    return writeDataFile(access, inlineTagsFilePath(access), text)
+}
+
+/** readDataFile ************************************************************************************************************************************
+ * One of the plugin's files in the data directory, read and parsed: { content } for a JSON object, or { reason } - the caller's own words for a    *
+ * missing file, "unreadable file", "unparsable file" (which is removed, so it costs nothing at the next launch either) or "malformed file" (JSON,  *
+ * but not an object). The shape of the content is the caller's to check. Never rejects.                                                            *
+ ***************************************************************************************************************************************************/
+async function readDataFile(access, filePath, missingReason){
+    var text
+    try {
+        text = await access.fs.readFile(filePath, "utf8")
+    } catch (error) {
+        return { reason: error && error.code === "ENOENT" ? missingReason : "unreadable file" }
+    }
+    var content
+    try {
+        content = JSON.parse(text)
+    } catch (error) {
+        await removeDataFile(access, filePath)
+        return { reason: "unparsable file" }
+    }
+    if (!content || typeof content !== "object") return { reason: "malformed file" }
+    return { content: content }
+}
+
+/** writeDataFile ***********************************************************************************************************************************
+ * Writes a text atomically to one of the plugin's files - a temporary sibling, then a rename over the file - queued behind any write still in      *
+ * progress, of either file, so two writes never share a temporary name. Answers the size of the file it left; rejects when any step fails, leaving *
+ * the previous file as it was.                                                                                                                     *
+ ***************************************************************************************************************************************************/
+function writeDataFile(access, filePath, text){
+    var temporaryPath = filePath + ".tmp"
     var write = writeQueue.then(async () => {
         await access.fs.ensureDir(access.directory)
-        await access.fs.writeFile(access.temporaryPath, text, "utf8")
-        await access.fs.rename(access.temporaryPath, access.path)
-        var stats = await access.fs.stat(access.path)
+        await access.fs.writeFile(temporaryPath, text, "utf8")
+        await access.fs.rename(temporaryPath, filePath)
+        var stats = await access.fs.stat(filePath)
         return stats.size
     })
     writeQueue = write.catch(() => null)
     return write
 }
 
-/** removeStoreFile *********************************************************************************************************************************
- * Removes the store's file, quietly: a file that cannot be removed is one the next read finds unparsable again, which costs nothing but the read.  *
+/** removeDataFile **********************************************************************************************************************************
+ * Removes one of the plugin's files, quietly: a file that cannot be removed is one the next read finds unparsable again, which costs nothing but   *
+ * the read.                                                                                                                                        *
  ***************************************************************************************************************************************************/
-async function removeStoreFile(access){
+async function removeDataFile(access, filePath){
     try {
-        await access.fs.remove(access.path)
+        await access.fs.remove(filePath)
     } catch (error) {
-        console.warn("Cockpit: could not remove the note store's unparsable file", error)
+        console.warn("Cockpit: could not remove an unparsable file of the plugin's", error)
     }
 }

@@ -571,15 +571,24 @@ async function walk(knownHead?){
  ***************************************************************************************************************************************************/
 async function walkListing(){
     model.beginBuild()
+    await walkNoteListing(items => model.addListingPage(items))
+    model.endBuild()
+}
+
+/** walkNoteListing (2.12) **************************************************************************************************************************
+ * The bare listing's walk itself - by id, 100 a page, the store's fields, each page counted as `listing` - handing every page to onPage. The       *
+ * store's own build uses it (walkListing above), and so does the inline-tag index for a session the store is off in (inlineTagIndex.ts), which     *
+ * needs every note's id, notebook and user_updated_time and would otherwise write a second walk of the same pages. Rejects when a page fails.      *
+ ***************************************************************************************************************************************************/
+export async function walkNoteListing(onPage: (items: any[]) => void){
     var pageNum = 1
     var response
     do {
         if (pageNum > 1 && walkPagePauseMs > 0) await new Promise(resolve => setTimeout(resolve, walkPagePauseMs))
         countData('listing')
         response = await joplin.data.get(['notes'], { fields: storeFields(), order_by: 'id', limit: 100, page: pageNum++ })
-        model.addListingPage(response.items)
+        onPage(response.items)
     } while (response.has_more)
-    model.endBuild()
 }
 
 /** perNotebookPays (2.7.1) *************************************************************************************************************************

@@ -16711,6 +16711,429 @@ async function main() {
         }
     })
 
+    // ============================================================ inline tags (2.12): the background index of tagged lines
+    // The owner wants Inline Tag Navigator's main functions inside Cockpit, and "it should use the best programming findings from [Tag Navigator] - so
+    // to not stress CPU or RAM". src/core/inlineTagIndex.ts is the driver: the candidates are the note store's records outside the excluded
+    // notebooks, a body is read once per version (its user_updated_time) in chunks of 20 with a yield between, parsed and dropped, and the index is
+    // saved beside the store's mirror on desktop. These checks hold it to its cost: what it reads, when, and how often - the store's own fixtures
+    // (storeRun, listingFromNotes) give it one set of notes, which the tests change and describe in the change feed.
+    const IX_PASS_DELAY = 2000
+    const IX_STORE_WAIT = 4000
+    const IX_SAVE_DELAY = 5000
+    const IX_FILE = 'inlineTags.v1.json'
+    const ixPluginVersion = require('../src/manifest.json').version
+    // A body read of the index's (or of a ring while inline tags are on): the fields ask whether the body is still encrypted.
+    const isInlineBodyRead = (g) => g.path[0] === 'notes' && g.path.length === 2 && g.query && Array.isArray(g.query.fields) && g.query.fields.includes('encryption_applied')
+    const isAnyBodyRead = (g) => g.path[0] === 'notes' && g.path.length === 2 && g.query && Array.isArray(g.query.fields) && g.query.fields.includes('body')
+    const bodyReadsSince = (state, mark) => state.gets.slice(mark).filter(isAnyBodyRead).map(g => g.path[1])
+    const ixNote = (n, body, extra) => Object.assign(storeNote(n, { body: body }), extra || {})
+    // Ten notes, three with tagged lines, and two to-dos the panel draws (so their rings are read by the first paint); the profile hides notes, so
+    // the rings never read a plain note's body and the index has to.
+    const ixNotes = () => [
+        ixNote(1, '- [ ] @slava +ab //2026-11-30 call\nplain line'),
+        ixNote(2, 'nothing tagged here'),
+        ixNote(3, '#project/sub note\n```\n#notatag\n```'),
+        ixNote(4, ''), ixNote(5, 'text'), ixNote(6, 'text'), ixNote(7, 'text'), ixNote(8, 'text'),
+        ixNote(9, '- [x] done @slava', { is_todo: 1, todo_due: Date.now() + 3600000, title: 'Todo nine' }),
+        ixNote(10, '- [ ] open', { is_todo: 1, todo_due: Date.now() + 7200000, title: 'Todo ten' }),
+    ]
+    const ixProfile = (extra) => JSON.stringify({ nextID: 2, profiles: [{ ...baseProfile, id: 1, name: 'Inline', ...(extra || {}) }] })
+    const ixRun = (notes, extra) => storeRun(notes, Object.assign({
+        initialSettings: Object.assign({ profileData: ixProfile(), currentProfileID: 1, inlineTags: true }, (extra && extra.initialSettings) || {}),
+    }, Object.fromEntries(Object.entries(extra || {}).filter(([key]) => key !== 'initialSettings'))))
+    const ixHandle = () => global.CockpitInlineTagIndex
+    // The store built (its 2 s timeout), then the pass its news armed (the index's 2 s timeout), awaited to the end.
+    const ixBuildAndPass = async (state, index) => {
+        await buildStore(state)
+        await firePending(state, IX_PASS_DELAY)
+        await state.withTimers(() => index.whenIdle())
+    }
+    const ixLines = (index, n) => index.inlineIndex().linesOf(storeId(n)).map(line => line.tags.join(' '))
+
+    await test('inline tag index: cost - off, a startup, the store\'s build and two renders read exactly the bodies the foundation build reads, and the index arms, registers and keeps nothing', async () => {
+        const dir = persistDir()
+        const state = await storeRun(ixNotes(), { dataDir: dir, initialSettings: { profileData: ixProfile(), currentProfileID: 1 } })
+        const startupCalls = state.gets.length
+        await buildStore(state)
+        await storeTick(state)
+        await state.withTimers(() => state.setSetting('dayStartTime', '07:00'))
+        // The values the foundation build (bdb3f1a, byte-identical to 2.11.1 while the setting is off) gives for this very scenario, measured by
+        // running it against that bundle: the fast first paint reads nothing, the store's build three feed calls, the tick's render the two rings.
+        assert.deepStrictEqual(state.gets.filter(isAnyBodyRead).map(g => [g.path[1], JSON.stringify(g.query.fields)]),
+            [[storeId(9), '["body"]'], [storeId(10), '["body"]']], 'the two rings, read as they always were')
+        assert.deepStrictEqual([startupCalls, state.gets.length, state.timeouts.map(t => t.ms), state.callLog.join(',')],
+            [3, 11, [2000, 0], 'setHtml,events,events,events,setHtml,bodyFetch,bodyFetch,setHtml'], 'the same calls, timers and paints')
+        assert.ok(!state.gets.some(isInlineBodyRead), 'nothing asks for encryption_applied')
+        assert.ok(!fs.existsSync(path.join(dir, IX_FILE)), 'no index file')
+        const on = await ixRun(ixNotes())
+        assert.strictEqual(on.settingHandlers.length, state.settingHandlers.length + 1, 'off registers no settings listener of the index\'s (on registers one)')
+    })
+
+    await test('inline tag index: cost - on, every candidate body is read exactly once across the rings and the pass, a second pass reads nothing, and a render after it reads no ring', async () => {
+        const twoProfiles = JSON.stringify({ nextID: 3, profiles: [{ ...baseProfile, id: 1, name: 'Inline' }, { ...baseProfile, id: 2, name: 'With notes', sortOrder: 1, showNotes: true }] })
+        const state = await ixRun(ixNotes(), { initialSettings: { profileData: twoProfiles } })
+        const index = ixHandle()
+        assert.strictEqual(index.isInlineTagsEnabled(), true, 'precondition: on')
+        assert.deepStrictEqual(state.gets.filter(isAnyBodyRead), [], 'the fast first paint reads no body')
+        assert.strictEqual(state.timeouts.filter(t => t.ms === IX_STORE_WAIT).length, 1, 'the store is not ready at setup: the index looks again in 4 s')
+        await buildStore(state)
+        // A render before the pass: it reads the two to-dos' rings, and their bodies go to the index as well.
+        await storeTick(state)
+        assert.deepStrictEqual(state.gets.filter(isAnyBodyRead).map(g => g.path[1]).sort(), [storeId(9), storeId(10)], 'the render reads the two to-dos\' rings')
+        assert.ok(state.gets.filter(isAnyBodyRead).every(isInlineBodyRead), 'a ring read asks whether the body is encrypted while inline tags are on')
+        assert.deepStrictEqual(ixLines(index, 9), ['@slava'], 'and its body went to the index too')
+        assert.strictEqual(index.inlineIndexPending(), 8, 'eight candidates left for the pass')
+        await firePending(state, IX_PASS_DELAY)
+        await state.withTimers(() => index.whenIdle())
+        const all = state.gets.filter(isAnyBodyRead).map(g => g.path[1])
+        assert.deepStrictEqual(all.slice().sort(), ixNotes().map(note => note.id).sort(), 'every note\'s body read exactly once, ring and index together')
+        assert.deepStrictEqual([ixLines(index, 1), ixLines(index, 3), ixLines(index, 2)], [['@slava +ab //2026-11-30'], ['#project/sub'], []],
+            'the tagged lines kept, the fenced one skipped')
+        assert.strictEqual(index.inlineIndexPending(), 0, 'nothing pending after the pass')
+        assert.strictEqual(index.stats().passes, 1)
+        assert.strictEqual(state.pendingTimeouts(IX_STORE_WAIT).length, 0, 'the store\'s news armed the pass, and the look at the store went with it')
+        const mark = state.gets.length
+        await state.withTimers(async () => { await state.syncCompleteHandler({ withErrors: false }) })
+        await firePending(state, IX_PASS_DELAY)
+        await state.withTimers(() => index.whenIdle())
+        assert.deepStrictEqual([bodyReadsSince(state, mark), index.stats().passes], [[], 2], 'a second pass reads nothing')
+        // A render with notes shown: every ring comes from the cache the pass filled.
+        const showNotes = state.gets.length
+        await state.withTimers(() => state.panelMessageHandler(['profilesDropdownChanged', 2]))
+        await storeTick(state)
+        assert.deepStrictEqual(bodyReadsSince(state, showNotes), [], 'a render that draws every note reads no body for its rings')
+        assert.ok(state.panelHtml['panel-panel'].includes('Stored 3'), 'precondition: the notes are drawn')
+    })
+
+    await test('inline tag index: cost - a moved stamp re-reads exactly one note, a removed note is dropped, an own write is taken at once, and a ring read of a changed note feeds the index', async () => {
+        const state = await ixRun(ixNotes())
+        const index = ixHandle()
+        await ixBuildAndPass(state, index)
+        const generation = index.inlineIndexGeneration()
+        // Edited elsewhere: the feed brings the new stamp, the drain fetches the note, its news reads the body once.
+        state.notes[storeId(2)].body = 'now @tagged'
+        state.notes[storeId(2)].user_updated_time = 5000
+        state.pushChange({ item_id: storeId(2), type: 2 })
+        let mark = state.gets.length
+        await storeTick(state)
+        await state.withTimers(() => index.whenIdle())
+        assert.deepStrictEqual(bodyReadsSince(state, mark), [storeId(2)], 'one body read')
+        assert.deepStrictEqual([ixLines(index, 2), index.inlineIndex().stampOf(storeId(2))], [['@tagged'], 5000], 'under the store\'s new stamp')
+        assert.ok(index.inlineIndexGeneration() > generation, 'the generation moved')
+        // The redraw stamp carries the generation: the tick after it redraws, the next one does not.
+        // Deleted: the drain's removal drops it.
+        delete state.notes[storeId(1)]
+        state.pushChange({ item_id: storeId(1), type: 3 })
+        mark = state.gets.length
+        await storeTick(state)
+        await state.withTimers(() => index.whenIdle())
+        assert.deepStrictEqual([index.inlineIndex().stampOf(storeId(1)), ixLines(index, 1), bodyReadsSince(state, mark)], [null, [], []], 'dropped, and nothing read')
+        // Cockpit's own write: the lines at once, under the stamp held, and the feed's new stamp reads the note once more.
+        index.noteBodyWritten(storeId(3), '- [x] #project/sub done')
+        assert.deepStrictEqual([ixLines(index, 3), index.inlineIndex().stampOf(storeId(3))], [['#project/sub'], 1003])
+        assert.strictEqual(index.inlineIndex().linesOf(storeId(3))[0].box, 1)
+        // A ring read of a changed to-do feeds the index: its own read is not needed.
+        state.notes[storeId(10)].body = '- [ ] open +later'
+        state.notes[storeId(10)].user_updated_time = 6000
+        state.pushChange({ item_id: storeId(10), type: 2 })
+        mark = state.gets.length
+        await storeTick(state)
+        await state.withTimers(() => index.whenIdle())
+        assert.deepStrictEqual(bodyReadsSince(state, mark), [storeId(10)], 'one read of the to-do, by the ring or the index - not both')
+        assert.deepStrictEqual(ixLines(index, 10), ['+later'])
+    })
+
+    await test('inline tag index: a body still encrypted is not recorded and the next pass reads it again; excluded notebooks are skipped until the exclusion goes', async () => {
+        const otherFolder = 'e'.repeat(31) + '2'
+        const notes = ixNotes().concat([ixNote(11, '@hidden one', { parent_id: otherFolder }), ixNote(12, '@locked', { encryption_applied: 1 })])
+        const state = await ixRun(notes, {
+            folders: [{ id: storeFolder, title: 'Store', parent_id: '' }, { id: otherFolder, title: 'Secret', parent_id: '' }],
+            initialSettings: { excludedNotebookIds: otherFolder, excludedNotebooks: 'Secret' },
+        })
+        const index = ixHandle()
+        await ixBuildAndPass(state, index)
+        const reads = state.gets.filter(isAnyBodyRead).map(g => g.path[1])
+        assert.ok(!reads.includes(storeId(11)), 'a note in an excluded notebook is not read')
+        assert.deepStrictEqual([reads.filter(id => id === storeId(12)).length, index.inlineIndex().stampOf(storeId(12))], [1, null], 'an encrypted body is read and not recorded')
+        assert.strictEqual(index.stats().encrypted, 1)
+        // Decrypted without a new stamp - the case the retry exists for, since no feed row would bring the note again: the next pass reads it.
+        delete state.notes[storeId(12)].encryption_applied
+        await state.withTimers(() => index.offerBody(storeId(12), 1012, '@locked', true))
+        assert.strictEqual(index.inlineIndex().stampOf(storeId(12)), null, 'a ring\'s encrypted body is not taken either')
+        let mark = state.gets.length
+        await state.withTimers(async () => { await state.syncCompleteHandler({ withErrors: false }) })
+        await firePending(state, IX_PASS_DELAY)
+        await state.withTimers(() => index.whenIdle())
+        assert.deepStrictEqual(bodyReadsSince(state, mark), [storeId(12)], 'a completed sync\'s pass reads the one note left unrecorded')
+        assert.deepStrictEqual(ixLines(index, 12), ['@locked'])
+        // The exclusion goes: the next pass reads the note it skipped.
+        mark = state.gets.length
+        await state.withTimers(() => state.setSetting('excludedNotebookIds', ''))
+        await firePending(state, IX_PASS_DELAY)
+        await state.withTimers(() => index.whenIdle())
+        assert.deepStrictEqual(bodyReadsSince(state, mark), [storeId(11)], 'the exclusion gone, its note is read')
+        assert.deepStrictEqual(ixLines(index, 11), ['@hidden'])
+        // And back: the note is dropped from the index without a read.
+        mark = state.gets.length
+        await state.withTimers(() => state.setSetting('excludedNotebookIds', otherFolder))
+        await firePending(state, IX_PASS_DELAY)
+        await state.withTimers(() => index.whenIdle())
+        assert.deepStrictEqual([bodyReadsSince(state, mark), index.inlineIndex().stampOf(storeId(11))], [[], null], 'excluded again: dropped, nothing read')
+    })
+
+    await test('inline tag index: a syntax change empties the index and the next pass reads every candidate again; switched off mid-pass the pass stops and keeps nothing', async () => {
+        const many = ixNotes().concat(Array.from({ length: 50 }, (_, i) => ixNote(100 + i, `line @n${i}`)))
+        const state = await ixRun(many)
+        const index = ixHandle()
+        await ixBuildAndPass(state, index)
+        assert.strictEqual(index.inlineIndex().idsWithLines().length, 53)
+        let mark = state.gets.length
+        await state.withTimers(() => state.setSetting('inlineTagExcludeRegex', '@n1\\d*$'))
+        assert.deepStrictEqual(index.inlineIndex().idsWithLines(), [], 'emptied at once')
+        await firePending(state, IX_PASS_DELAY)
+        await state.withTimers(() => index.whenIdle())
+        assert.strictEqual(bodyReadsSince(state, mark).length, many.length, 'every candidate read again')
+        assert.deepStrictEqual(ixLines(index, 101), [], 'by the new patterns')
+        // That pass saved the index under the new patterns; its write is on disk before anything below reads the file.
+        await index.whenSaved()
+        // Off in the middle of a pass: held at its second chunk, switched off, released.
+        await state.withTimers(() => state.setSetting('inlineTagExcludeRegex', ''))
+        let release
+        const gate = new Promise(resolve => { release = resolve })
+        let held = 0
+        state.onNoteGet = async (id, query) => { if (query && (query.fields || []).includes('encryption_applied') && ++held === 21) await gate; return undefined }
+        mark = state.gets.length
+        const passing = state.withTimers(async () => { await firePending(state, IX_PASS_DELAY); await index.whenIdle() })
+        for (let turn = 0; turn < 1000 && held < 21; turn++) await new Promise(resolve => setImmediate(resolve))
+        assert.ok(held >= 21 && index.inlineIndexPending() > 0, 'precondition: the pass is held in its second chunk')
+        await state.withTimers(() => state.setSetting('inlineTags', false))
+        release()
+        await passing
+        state.onNoteGet = null
+        assert.deepStrictEqual([index.inlineIndex().idsWithLines(), index.inlineIndexPending()], [[], 0], 'nothing kept, nothing pending')
+        assert.strictEqual(bodyReadsSince(state, mark).length, 40, 'the pass stopped after the chunk in flight')
+        assert.deepStrictEqual(state.pendingTimeouts(IX_PASS_DELAY).concat(state.pendingTimeouts(IX_STORE_WAIT)).length, 0, 'no timer left armed')
+        // Off: the store's news and a sync do nothing.
+        state.notes[storeId(2)].body = '@after'
+        state.notes[storeId(2)].user_updated_time = 9000
+        state.pushChange({ item_id: storeId(2), type: 2 })
+        mark = state.gets.length
+        await storeTick(state)
+        await state.withTimers(async () => { await state.syncCompleteHandler({ withErrors: false }) })
+        assert.deepStrictEqual([state.gets.slice(mark).filter(isInlineBodyRead), state.pendingTimeouts(IX_PASS_DELAY)], [[], []], 'off: no read, no timer')
+        // On again at runtime: the saved file was written under the patterns of the pass before (the interrupted one saved nothing), so it is
+        // refused, and the pass reads every candidate - the note changed while off among them.
+        mark = state.gets.length
+        await state.withTimers(() => state.setSetting('inlineTags', true))
+        assert.deepStrictEqual(index.stats().restore, { restored: false, reason: 'other syntax' }, 'the file of other patterns is refused')
+        assert.strictEqual(state.pendingTimeouts(IX_PASS_DELAY).length, 1, 'and the pass is armed')
+        await firePending(state, IX_PASS_DELAY)
+        await state.withTimers(() => index.whenIdle())
+        assert.strictEqual(bodyReadsSince(state, mark).length, many.length, 'every candidate read')
+        assert.deepStrictEqual([ixLines(index, 2), ixLines(index, 101), index.inlineIndexPending()], [['@after'], ['@n1'], 0])
+    })
+
+    await test('inline tag index: one pass at a time - overlapping triggers are one more pass after it, never two at once', async () => {
+        const state = await ixRun(ixNotes())
+        const index = ixHandle()
+        await buildStore(state)
+        let inFlight = 0
+        let most = 0
+        state.onNoteGet = async (id, query) => {
+            if (!(query && (query.fields || []).includes('encryption_applied'))) return undefined
+            inFlight++
+            most = Math.max(most, inFlight)
+            await new Promise(resolve => setImmediate(resolve))
+            inFlight--
+            return undefined
+        }
+        await state.withTimers(async () => {
+            const first = firePending(state, IX_PASS_DELAY)
+            await state.syncCompleteHandler({ withErrors: false })
+            await state.setSetting('excludedNotebookIds', '')
+            await first
+            await firePending(state, IX_PASS_DELAY)
+            await firePending(state, IX_STORE_WAIT)
+            await index.whenIdle()
+        })
+        state.onNoteGet = null
+        const reads = state.gets.filter(isAnyBodyRead).map(g => g.path[1])
+        assert.strictEqual(new Set(reads).size, reads.length, 'no body read twice')
+        assert.ok(most <= 20, `at most one chunk in flight (${most})`)
+        assert.ok(index.stats().passes >= 2, 'the later triggers made a pass of their own')
+    })
+
+    await test('inline tag index: saved file - saved after the pass; the next launch restores it before its pass and reads only the notes that changed', async () => {
+        const dir = persistDir()
+        const first = await ixRun(ixNotes(), { dataDir: dir, changeLog: [{ item_id: storeId(1), type: 1 }] })
+        const index = ixHandle()
+        await ixBuildAndPass(first, index)
+        await first.noteStore.whenSaved()
+        await index.whenSaved()
+        const saved = JSON.parse(fs.readFileSync(path.join(dir, IX_FILE), 'utf8'))
+        assert.deepStrictEqual(Object.keys(saved), ['format', 'pluginVersion', 'clientId', 'syntaxKey', 'notes'])
+        assert.deepStrictEqual([saved.format, saved.pluginVersion, saved.clientId, saved.syntaxKey], [1, ixPluginVersion, 'harness-client-id', index.inlineSyntax().key])
+        assert.strictEqual(saved.notes.length, 10, 'every note read, tagged or not')
+        assert.deepStrictEqual(saved.notes.find(entry => entry[0] === storeId(1)), [storeId(1), 1001, [[0, '@slava +ab //2026-11-30 call', ['@slava', '+ab', '//2026-11-30'], 0]]],
+            'an entry is the index\'s snapshot: id, stamp, and each line as [n, text, labels, box]')
+        // A change between passes: read at once, saved through the 5 s debounce (the store's own save shares the delay, and is fired with it).
+        first.notes[storeId(4)].body = '@later'
+        first.notes[storeId(4)].user_updated_time = 4444
+        first.pushChange({ item_id: storeId(4), type: 2 })
+        await storeTick(first)
+        await first.withTimers(() => index.whenIdle())
+        assert.ok(first.pendingTimeouts(IX_SAVE_DELAY).length >= 1, 'a save is armed')
+        await firePending(first, IX_SAVE_DELAY)
+        await index.whenSaved()
+        await first.noteStore.whenSaved()
+        assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(dir, IX_FILE), 'utf8')).notes.find(entry => entry[0] === storeId(4)),
+            [storeId(4), 4444, [[0, '@later', ['@later'], -1]]], 'the file has it')
+        // Relaunch: one note edited and one deleted while Cockpit was closed.
+        const notes = ixNotes()
+        notes[2] = ixNote(3, '#changed', { user_updated_time: 7000 })
+        notes[3] = ixNote(4, '@later', { user_updated_time: 4444 })
+        notes.splice(1, 1)
+        const second = await ixRun(notes, { dataDir: dir, lastChangeId: first.lastChangeId, changeLog: [{ item_id: storeId(3), type: 2 }, { item_id: storeId(2), type: 3 }] })
+        const again = ixHandle()
+        assert.ok(second.noteStore.isReady(), 'precondition: the store restored')
+        assert.deepStrictEqual(again.stats().restore, { restored: true, reason: null, notes: 10, kept: 8 }, 'restored, the changed and the deleted entry dropped against the store')
+        assert.deepStrictEqual([ixLines(again, 1), ixLines(again, 4)], [['@slava +ab //2026-11-30'], ['@later']], 'lines there before any read')
+        await firePending(second, IX_PASS_DELAY)
+        await second.withTimers(() => again.whenIdle())
+        const reads = second.gets.filter(isInlineBodyRead).map(g => g.path[1])
+        assert.deepStrictEqual(reads.filter(id => ![storeId(9), storeId(10)].includes(id)), [storeId(3)], 'the pass reads only the changed note (the rest are the first paint\'s rings)')
+        assert.deepStrictEqual(ixLines(again, 3), ['#changed'])
+        // A launch whose store file is refused (another Joplin version): the index's file is restored all the same, its stamps unchecked until the
+        // build, and the first pass drops what changed and reads it.
+        await again.whenSaved()
+        await second.noteStore.whenSaved()
+        const notes3 = notes.slice()
+        notes3[0] = ixNote(1, '@renamed', { user_updated_time: 7100 })
+        const third = await ixRun(notes3, { dataDir: dir, lastChangeId: second.lastChangeId, versionInfo: { version: '3.7.1', platform: 'desktop' }, changeLog: [{ item_id: storeId(1), type: 2 }] })
+        const later = ixHandle()
+        assert.strictEqual(third.noteStore.isReady(), false, 'precondition: the store was not restored')
+        assert.deepStrictEqual(later.stats().restore, { restored: true, reason: null, notes: 9, kept: 9 }, 'every entry kept until the store can vouch for it')
+        await ixBuildAndPass(third, later)
+        assert.deepStrictEqual(third.gets.filter(isInlineBodyRead).map(g => g.path[1]), [storeId(1)], 'the pass reads the one note whose stamp moved')
+        assert.deepStrictEqual(ixLines(later, 1), ['@renamed'])
+    })
+
+    await test('inline tag index: saved file - another format, plugin version, client or syntax refuses the whole file; an unparsable one is removed; mobile keeps none', async () => {
+        const dir = persistDir()
+        const first = await ixRun(ixNotes(), { dataDir: dir })
+        const index = ixHandle()
+        await ixBuildAndPass(first, index)
+        await index.whenSaved()
+        const good = fs.readFileSync(path.join(dir, IX_FILE), 'utf8')
+        const relaunchWith = async (content, extra) => {
+            fs.writeFileSync(path.join(dir, IX_FILE), content)
+            const state = await ixRun(ixNotes(), Object.assign({ dataDir: dir }, extra || {}))
+            return ixHandle().stats().restore
+        }
+        const edited = (change) => JSON.stringify(Object.assign(JSON.parse(good), change))
+        assert.strictEqual((await relaunchWith(good)).restored, true, 'precondition: the file restores')
+        assert.deepStrictEqual(await relaunchWith(edited({ format: 2 })), { restored: false, reason: 'other format' })
+        assert.deepStrictEqual(await relaunchWith(edited({ pluginVersion: '0.0.1' })), { restored: false, reason: 'other plugin version' })
+        assert.deepStrictEqual(await relaunchWith(edited({ clientId: 'another' })), { restored: false, reason: 'another client' })
+        assert.deepStrictEqual(await relaunchWith(edited({ syntaxKey: '["x",""]' })), { restored: false, reason: 'other syntax' })
+        assert.deepStrictEqual(await relaunchWith(edited({ notes: [['a', 'b']] })), { restored: false, reason: 'malformed notes' })
+        assert.deepStrictEqual(await relaunchWith('{ not json'), { restored: false, reason: 'unparsable file' })
+        assert.ok(!fs.existsSync(path.join(dir, IX_FILE)), 'the unparsable file is removed')
+        const mobile = await ixRun(ixNotes(), { require: mobileRequire, versionInfo: { version: '3.7.0', platform: 'mobile' }, installationDir: path.join(tmp, 'mobile-install') })
+        assert.deepStrictEqual(ixHandle().stats().restore, { restored: false, reason: 'no file system' })
+        assert.strictEqual(mobile.dataDirCalls, 0, 'mobile never asks for the data directory')
+    })
+
+    await test('inline tag index: without the store for the session, one listing walk at the first pass and one after each completed sync', async () => {
+        const state = await ixRun(ixNotes(), { eventsUnavailable: true })
+        const index = ixHandle()
+        await state.fireTimeout(buildTimeout(state))
+        assert.strictEqual(state.noteStore.isAvailable(), false, 'precondition: the store is off')
+        await firePending(state, IX_STORE_WAIT)
+        await state.withTimers(() => index.whenIdle())
+        assert.strictEqual(index.stats().walks, 1)
+        assert.deepStrictEqual(ixLines(index, 1), ['@slava +ab //2026-11-30'])
+        assert.strictEqual(state.gets.filter(isAnyBodyRead).length, 10, 'every body once')
+        state.notes[storeId(5)].body = '@synced'
+        state.notes[storeId(5)].user_updated_time = 8000
+        const mark = state.gets.length
+        await state.withTimers(async () => { await state.syncCompleteHandler({ withErrors: false }) })
+        await firePending(state, IX_PASS_DELAY)
+        await state.withTimers(() => index.whenIdle())
+        assert.strictEqual(index.stats().walks, 2, 'walked again after the sync')
+        assert.deepStrictEqual(bodyReadsSince(state, mark), [storeId(5)], 'and read the one note it changed')
+    })
+
+    await test('inline tag index: a change repaints through the store render only while the panel\'s view draws inline data', async () => {
+        const state = await ixRun(ixNotes())
+        const index = ixHandle()
+        await ixBuildAndPass(state, index)
+        const renderAfter = async (fn) => {
+            const timers = state.timeouts.length
+            await fn()
+            return state.timeouts.slice(timers).filter(t => t.ms === 0).length
+        }
+        const edit = (n, body, stamp) => {
+            state.notes[storeId(n)].body = body
+            state.notes[storeId(n)].user_updated_time = stamp
+            state.pushChange({ item_id: storeId(n), type: 2 })
+        }
+        // No probe: the generation moves and the store render of the drain is the only one.
+        edit(2, '@one', 5001)
+        const without = await renderAfter(async () => { await state.withTimers(async () => { await state.intervals.find(i => i.ms === 60000).fn(); await index.whenIdle() }) })
+        index.setInlineViewProbe(() => true)
+        edit(4, '@two', 5002)
+        const withProbe = await renderAfter(async () => { await state.withTimers(async () => { await state.intervals.find(i => i.ms === 60000).fn(); await index.whenIdle() }) })
+        assert.ok(withProbe > without, `the probe answering true adds a render (${without} -> ${withProbe})`)
+        index.setInlineViewProbe(null)
+        // No probe: the generation in the redraw stamp alone makes the next idle tick draw, and the one after it does not.
+        await storeTick(state)
+        const renders = () => state.instrument.snapshot().renders
+        let before = renders()
+        await storeTick(state)
+        assert.strictEqual(renders(), before, 'precondition: an idle tick draws nothing')
+        index.noteBodyWritten(storeId(5), '@written')
+        await storeTick(state)
+        assert.ok(renders() > before, 'lines changed with no feed row: the tick draws')
+        before = renders()
+        await storeTick(state)
+        assert.strictEqual(renders(), before, 'and the next idle tick does not')
+    })
+
+    await test('inline tag index: during a pass under a view that draws inline data, at most one progress render per 2 s, and one at the end', async () => {
+        const many = ixNotes().concat(Array.from({ length: 70 }, (_, i) => ixNote(200 + i, `line @m${i}`)))
+        const countRenders = async (stepMs) => {
+            const state = await ixRun(many)
+            const index = ixHandle()
+            await buildStore(state)
+            await firePending(state, 0)
+            index.setInlineViewProbe(() => true)
+            let armed = 0
+            const realNow = Date.now
+            let shift = 0
+            let chunkStart = -1
+            state.onNoteGet = async (id, query) => {
+                if (!(query && (query.fields || []).includes('encryption_applied'))) return undefined
+                // Each store render armed so far is counted and run, so the next one is not folded into it.
+                for (const entry of state.pendingTimeouts(0)){ armed++; await state.fireTimeout(entry) }
+                if (++chunkStart % 20 === 0) shift += stepMs
+                return undefined
+            }
+            Date.now = () => realNow() + shift
+            try {
+                await firePending(state, IX_PASS_DELAY)
+                await state.withTimers(() => index.whenIdle())
+            } finally {
+                Date.now = realNow
+            }
+            armed += state.pendingTimeouts(0).length
+            return armed
+        }
+        assert.strictEqual(await countRenders(0), 1, 'a pass shorter than 2 s: one render, at its end')
+        const slow = await countRenders(2500)
+        assert.strictEqual(slow, 4, `four chunks, each 2.5 s on: a progress render after each of the first three, and one at the end`)
+    })
+
     // ============================================================ 2.8: the create buttons and Quick edit… call Jot, on desktop
     // Quick capture is a plugin of its own, Jot (docs/BRIEF-2.8-jot-integration.md); Cockpit only calls its command, jot.open, and only on desktop.
     // Two per-device settings route a click and a right-click on New note / New to-do to the editor (today's create), to a new window, or to Jot;

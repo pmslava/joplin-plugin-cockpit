@@ -40,6 +40,7 @@ import { drainDeferredSettingsNoteWrite, isSettingsNote, pollSettingsNote, sched
 import { catchUp, getModel as getStoreModel, pollNow, pollOnTick, restoreNoteStore, scheduleNoteStorePoll, subscribe as subscribeToNoteStore } from "./noteStore";
 import { getAllTags, getNotebookMap, notebookMapGeneration, storeServes, tagListGeneration, viewCriteria } from "./joplin";
 import { toISODate } from "./calendar";
+import { inlineIndexGeneration, inlineIndexStoreNews, inlineIndexSyncCompleted, isInlineTagsEnabled } from "./inlineTagIndex";
 import { logTick, snapshot } from "./instrument";
 
 /** Variable Initialization ************************************************************************************************************************/
@@ -283,6 +284,15 @@ async function renderStoreChange(fill){
     })
 }
 
+/** scheduleInlineIndexRender (2.12) ****************************************************************************************************************
+ * The inline-tag index's repaint (inlineTagIndex.ts): lines it read changed - or its pass moved on - while the panel's view draws inline data. It  *
+ * goes through the store render above, as a drain's news does (the fast render, then the changed-only fill with no id of its own), so it folds     *
+ * into a store render already pending rather than adding one, and the generation guard and the equality guard treat it like any other.             *
+ ***************************************************************************************************************************************************/
+export function scheduleInlineIndexRender(){
+    scheduleStoreRender({ built: false, rebuilt: false, fetched: new Set(), removed: new Set() })
+}
+
 /** dropStoreRender *********************************************************************************************************************************
  * Takes back the store render a drain armed, when the caller is about to render the same mirror itself (catchUpNoteStore, the tick). Answers       *
  * whether one was pending - the tick takes that as a change it owes a render for.                                                                  *
@@ -442,10 +452,12 @@ function settleDrained(news){
     }).catch(error => console.warn("Cockpit: could not settle the optimistic layer after a note store drain", error))
 }
 
-// The note store's listener: the settle first, so the render it schedules finds the queue already holding this drain's work.
+// The note store's listener: the settle first, so the render it schedules finds the queue already holding this drain's work. Then the inline-tag
+// index (2.12) hears the same news - the notes the drains fetched or removed, a build - and queues its reads; with inline tags off it returns at once.
 function onStoreNews(news){
     settleDrained(news)
     scheduleStoreRender(news)
+    inlineIndexStoreNews(news)
 }
 
 /** The redraw stamps (2.7 phase 4) *****************************************************************************************************************
@@ -464,6 +476,9 @@ function onStoreNews(news){
  *   folders   - the notebook map's generation (joplin.ts): notebooks write no feed row, and their names, nesting and exclusions are drawn          *
  *   tags      - the tag list's generation: the search field's autocomplete carries it, and tags write no feed row either                           *
  *   profiles  - every profile (the overview notes' views), and for the panel which one is current                                                  *
+ *   inline    - the inline-tag index's generation (2.12), while inline tags are on: its pass reads bodies in the background and writes no feed row *
+ *               when lines change, and the panel draws them. Absent while off, so the stamp is the one it always was. The overview notes never     *
+ *               draw lines, so theirs leaves it out                                                                                                *
  *                                                                                                                                                  *
  * and, beside the stamp, whether the optimistic layer was empty both when the stamp was taken and when the drawing finished: an entry retires on a *
  * clock of its own (optimistic.ts), which no stamp can see - one merged into a drawing may run out before the drawing ends - so while one is held, *
@@ -476,7 +491,7 @@ function onStoreNews(news){
  * The settings, the theme, the sync button and the panel's own controls (profile, notebook filter, search, sort, calendar) are not in the stamp:   *
  * each of them already draws, completely, when it changes.                                                                                         *
  ***************************************************************************************************************************************************/
-const panelStampKeys = ["served", "revision", "day", "zone", "due", "folders", "tags", "profiles", "current"]
+const panelStampKeys = ["served", "revision", "day", "zone", "due", "folders", "tags", "profiles", "current", "inline"]
 const overviewStampKeys = ["served", "revision", "day", "zone", "folders", "profiles"]
 var panelRedrawnFrom = null
 var overviewsRedrawnFrom = null
@@ -496,6 +511,7 @@ export async function redrawStamp(){
         tags: tagListGeneration(),
         profiles: JSON.stringify(consumers.profiles),
         current: String(consumers.currentProfileID),
+        ...(isInlineTagsEnabled() ? { inline: inlineIndexGeneration() } : {}),
     }
 }
 
@@ -689,6 +705,9 @@ export async function setupWorkspaceEvents(){
         if (await allConsumersStoreServed()){
             scheduleOverview()
             await pollNow()
+            // The inline-tag index (2.12) catches up after the drain: a pass over the store's stamps, or, in a session without the store, a walk of
+            // the listing first. Nothing at all while inline tags are off.
+            inlineIndexSyncCompleted()
             return
         }
         scheduleReconcile()
@@ -701,6 +720,8 @@ export async function setupWorkspaceEvents(){
         // The note store (2.7) catches up with everything the sync brought in, in one drain. Last, so the button and the lanes above are not
         // held up by it.
         await pollNow()
+        // And the inline-tag index after it (2.12), as above.
+        inlineIndexSyncCompleted()
     })
     await registerEvent("onNoteAlarmTrigger", () => { scheduleReconcile(); scheduleOverview() })
     // The only subscription here that is NOT a refresh trigger: which note the editor is showing decides
