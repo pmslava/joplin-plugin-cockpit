@@ -9835,27 +9835,35 @@ async function main() {
         state.onDataPut = null
     }))
 
-    // The line the list DREW, not the number it had then: the list sends the text it drew and the line's twin position { rank, count } (the rank-th
-    // of count lines alike, box or no box). The review's two cases: "call Bob" ticked after a line was typed above it (the index, re-read, now
-    // has "new thing" at that number), and the second of two identical tasks after four lines were typed above both.
+    // The line the list DREW, not the number it had then: the list sends the text it drew and the line's twin position { rank, count, lines } (the
+    // rank-th of count lines alike, drawn at the line numbers `lines`). A line drawn alone is found wherever it moved ("call Bob" ticked after a
+    // line was typed above it, while the re-read index has "new thing" at that number); twins are taken only where the list drew them, and twins
+    // that moved are refused, never guessed (the third review's cases: Monday's block deleted; [Mon, Tue] become [Tue, Wed]).
     const itagBob = ['- [ ] @a new thing', '- [ ] @a call Bob']
     const itagTwinsMoved = ['one', 'two', 'three', 'four', ...itagTwins]
+    const itagStandup = ['## Mon', '- [ ] @S standup', 'notes', '## Tue', '- [ ] @S standup']
+    const itagStandupDrawn = { count: 2, lines: [1, 4] }
+    const itagStandupMonGone = ['## Tue', '- [ ] @S standup']
+    const itagStandupTueWed = ['## Tue', '- [ ] @S standup', '## Wed', 'x', 'y', '- [ ] @S standup']
 
-    await test('inline tags in notes: locateBoxLine with the list\'s twin position finds the line drawn, whatever its number now', () => itagRealTimers(async () => {
+    await test('inline tags in notes: locateBoxLine takes a lone line wherever it moved, twins only where the list drew them, and refuses twins that moved', () => itagRealTimers(async () => {
         const InlineTags = require('../src/core/inlineTags')
         const syntax = InlineTags.compile({})
-        assert.strictEqual(InlineTags.locateBoxLine(itagBob.join('\n'), syntax, 0, '@a call Bob', { rank: 0, count: 1 }), 1, 'the drawn line, not the one at n')
-        assert.strictEqual(InlineTags.locateBoxLine(itagTwinsMoved.join('\n'), syntax, 8, '@Slava review', { rank: 1, count: 2 }), 12,
-            'the second twin, although the first now sits at the stale n')
-        assert.strictEqual(InlineTags.locateBoxLine(itagTwinsMoved.join('\n'), syntax, 8, '@Slava review', { rank: 0, count: 2 }), 8, 'and the first')
-        assert.strictEqual(InlineTags.locateBoxLine([...itagTwinsMoved, '- [ ] @Slava review'].join('\n'), syntax, 8, '@Slava review', { rank: 1, count: 2 }), -1,
-            'three alike where the list drew two: no guess')
-        assert.strictEqual(InlineTags.locateBoxLine(itagTwins.slice(5).join('\n'), syntax, 8, '@Slava review', { rank: 1, count: 2 }), 3,
-            'one left where the list drew two: that one')
-        assert.strictEqual(InlineTags.locateBoxLine(itagTwinsMoved.join('\n'), syntax, 8, '@Slava review'), 8, 'without a twin, the old rule: line n wins')
+        const at = (lines, n, text, twin) => InlineTags.locateBoxLine(lines.join('\n'), syntax, n, text, twin)
+        assert.strictEqual(at(itagBob, 0, '@a call Bob', { rank: 0, count: 1 }), 1, 'count 1: the drawn line, not the one at n')
+        assert.strictEqual(at(['x', 'y', ...itagBob], 0, '@a call Bob', { rank: 0, count: 1 }), 3, 'count 1: wherever it moved')
+        assert.strictEqual(at(itagStandup, 4, '@S standup', Object.assign({ rank: 1 }, itagStandupDrawn)), 4, 'unchanged twins at unchanged lines: the rank-th')
+        assert.strictEqual(at(itagStandup, 1, '@S standup', Object.assign({ rank: 0 }, itagStandupDrawn)), 1)
+        assert.strictEqual(at(itagStandupMonGone, 1, '@S standup', Object.assign({ rank: 0 }, itagStandupDrawn)), -1, '(a) Monday\'s gone: Tuesday\'s is not ticked for it')
+        assert.strictEqual(at(itagStandupTueWed, 4, '@S standup', Object.assign({ rank: 1 }, itagStandupDrawn)), -1, '(b) [Mon, Tue] became [Tue, Wed]: not Wednesday\'s')
+        assert.strictEqual(at(itagTwinsMoved, 8, '@Slava review', { rank: 1, count: 2, lines: [4, 8] }), -1, 'twins shifted together: refused')
+        assert.strictEqual(at(itagTwins, 8, '@Slava review', { rank: 1, count: 2 }), -1, 'twins without the drawn lines: refused')
+        assert.strictEqual(at(itagTwins, 8, '@Slava review', { rank: 1, count: 2, lines: [4, '8'] }), -1, 'or with malformed ones')
+        assert.strictEqual(at([...itagTwins, '- [ ] @Slava review'], 8, '@Slava review', { rank: 1, count: 2, lines: [4, 8] }), -1, 'a new twin: refused')
+        assert.strictEqual(at(itagTwinsMoved, 8, '@Slava review'), 8, 'without a twin, the old rule: line n wins')
     }))
 
-    await test('inline tags in notes: the data route ticks the line the list drew - text from the caller over the index, twin over the number', () => itagRealTimers(async () => {
+    await test('inline tags in notes: the data route ticks the line the list drew - the caller\'s text over the index, twins that moved refused', () => itagRealTimers(async () => {
         const bob = await itagProbeRun(['- [ ] @a call Bob'])
         const tickBob = itagCommand(bob, itagTickCommand)
         // A line typed above; the index has read the note again and now holds "new thing" at 0.
@@ -9864,35 +9872,79 @@ async function main() {
         assert.strictEqual((await tickBob(itagNoteID, 0, true, '@a call Bob', 0, 1)).written, true)
         assert.strictEqual(bob.notes[itagNoteID].body, '- [ ] @a new thing\n- [x] @a call Bob', 'the text the list drew wins over the index\'s line at n')
 
-        const twins = await itagProbeRun(itagTwins)
-        const tickTwins = itagCommand(twins, itagTickCommand)
-        twins.notes[itagNoteID].body = itagTwinsMoved.join('\n')
-        assert.strictEqual((await tickTwins(itagNoteID, 8, true, '@Slava review', 1, 2)).written, true)
-        assert.deepStrictEqual(characterDiff(itagTwinsMoved.join('\n'), twins.notePuts[0].body), [[itagTwinsMoved.slice(0, 12).join('\n').length + 1 + 3, ' ', 'x']],
-            'the second twin, not the first that took over the number')
-        twins.notes[itagNoteID].body = [...itagTwinsMoved, '- [ ] @Slava review'].join('\n')
-        assert.deepStrictEqual(await tickTwins(itagNoteID, 8, false, '@Slava review', 1, 2), { ok: false, reason: 'line-changed' }, 'a changed twin count')
-        assert.strictEqual(twins.notePuts.length, 1)
+        const standup = await itagProbeRun(itagStandup)
+        const tick = itagCommand(standup, itagTickCommand)
+        assert.strictEqual((await tick(itagNoteID, 4, true, '@S standup', 1, 2, [1, 4])).written, true, 'unchanged twins: Tuesday\'s is ticked')
+        assert.deepStrictEqual(characterDiff(itagStandup.join('\n'), standup.notePuts[0].body), [[itagStandup.slice(0, 4).join('\n').length + 1 + 3, ' ', 'x']])
+        for (const [label, lines, n, rank] of [['(a)', itagStandupMonGone, 1, 0], ['(b)', itagStandupTueWed, 4, 1], ['shifted', ['top', ...itagStandup], 4, 1]]){
+            standup.notes[itagNoteID].body = lines.join('\n')
+            assert.deepStrictEqual(await tick(itagNoteID, n, true, '@S standup', rank, 2, [1, 4]), { ok: false, reason: 'line-changed' }, label)
+            assert.strictEqual(standup.notePuts.length, 1, `${label}: nothing written`)
+        }
     }))
 
-    await test('inline tags in notes: the editor route gets the twin position and ticks the line the list drew', () => itagRealTimers(async () => {
+    await test('inline tags in notes: the editor route gets the twin position with its lines, and refuses twins that moved', () => itagRealTimers(async () => {
         const state = await itagEditorRun(async (request) => request.name === 'cockpitSetLineBox' ? { ok: true } : undefined)
         await itagCommand(state, itagTickCommand)(itagNoteID, 1, true, itagTaskText, 0, 1)
         assert.deepStrictEqual(Object.assign({}, lineBoxRequests(state)[0].args[0], { requestId: 'id' }),
             { noteId: itagNoteID, line: 1, text: itagTaskText, checked: true, requestId: 'id', rank: 0, count: 1 }, 'the request carries rank and count')
-        await itagCommand(state, itagOpenCommand)(itagNoteID, 1, itagTaskText, 0, 1)
-        assert.deepStrictEqual(state.editorSeen.filter(each => each.name === 'cockpitShowLine')[0].args[0], { noteId: itagNoteID, line: 1, text: itagTaskText, rank: 0, count: 1 })
+        await itagCommand(state, itagTickCommand)(itagNoteID, 4, true, '@S standup', 1, 2, [1, 4])
+        assert.deepStrictEqual(lineBoxRequests(state)[1].args[0].lines, [1, 4], 'and the drawn lines')
+        await itagCommand(state, itagOpenCommand)(itagNoteID, 4, '@S standup', 1, 2, [1, 4])
+        assert.deepStrictEqual(state.editorSeen.filter(each => each.name === 'cockpitShowLine')[0].args[0], { noteId: itagNoteID, line: 4, text: '@S standup', rank: 1, count: 2, lines: [1, 4] })
 
-        const view = fakeEditorView(itagTwinsMoved.join('\n'), itagNoteID)
+        const view = fakeEditorView(itagStandup.join('\n'), itagNoteID)
         const mounted = await mountEditorScript(view, itagSettingsAnswer())
-        assert.deepStrictEqual(await mounted.commands.cockpitSetLineBox({ noteId: itagNoteID, line: 8, text: '@Slava review', checked: true, requestId: 'w', rank: 1, count: 2 }), { ok: true })
-        assert.strictEqual(view.dispatched.filter(spec => spec.changes)[0].changes.from, itagTwinsMoved.slice(0, 12).join('\n').length + 1 + 3, 'the second twin')
-        view.text = [...itagTwinsMoved, '- [ ] @Slava review'].join('\n')
-        assert.deepStrictEqual(await mounted.commands.cockpitSetLineBox({ noteId: itagNoteID, line: 8, text: '@Slava review', checked: true, requestId: 'c', rank: 1, count: 2 }),
-            { ok: false, reason: 'line-changed' }, 'a changed twin count writes nothing')
+        const set = (rank, lines) => mounted.commands.cockpitSetLineBox({ noteId: itagNoteID, line: 4, text: '@S standup', checked: true, requestId: 'r', rank, count: 2, lines })
+        assert.deepStrictEqual(await set(1, [1, 4]), { ok: true })
+        assert.strictEqual(view.dispatched.filter(spec => spec.changes)[0].changes.from, itagStandup.slice(0, 4).join('\n').length + 1 + 3, 'unchanged twins: Tuesday\'s')
+        for (const [label, lines, rank] of [['(a)', itagStandupMonGone, 0], ['(b)', itagStandupTueWed, 1], ['shifted', ['top', ...itagStandup], 1]]){
+            view.text = lines.join('\n')
+            assert.deepStrictEqual(await set(rank, [1, 4]), { ok: false, reason: 'line-changed' }, label)
+        }
+        assert.strictEqual(view.dispatched.filter(spec => spec.changes).length, 1, 'none of them wrote')
         view.text = itagBob.join('\n')
         assert.deepStrictEqual(await mounted.commands.cockpitShowLine({ noteId: itagNoteID, line: 0, text: '@a call Bob', rank: 0, count: 1 }), { ok: true })
         assert.strictEqual(view.head, itagBob[0].length + 1, 'the jump goes to the line drawn too')
+        // The click stays lenient once the strict lookup refuses: a moved twin still gets the cursor near the line.
+        view.text = ['top', ...itagStandup].join('\n')
+        assert.deepStrictEqual(await mounted.commands.cockpitShowLine({ noteId: itagNoteID, line: 4, text: '@S standup', rank: 1, count: 2, lines: [1, 4] }), { ok: true })
+    }))
+
+    await test('inline tags in notes: an editor that mounts before the index has compiled the patterns is answered with the custom pattern, not the default', () => itagRealTimers(async () => {
+        // The answer the editor gets while setupInlineTagIndex has not run yet: the handler is called during startup itself, right when the
+        // scripts are registered, which is the gap an early mount falls into (index.ts registers the scripts long before the index's setup).
+        let early = null
+        let wrapped = false
+        let handler = null
+        const custom = '(?<=^|\\s)%[a-z]+'
+        const state = await run({
+            dataDir: path.join(tmp, 'inline-tags-early'),
+            installationDir: path.join(tmp, 'inline-tags-install'),
+            require: desktopRequire,
+            get versionInfo(){
+                if (!wrapped && global.joplin){
+                    wrapped = true
+                    const scripts = global.joplin.contentScripts
+                    const register = scripts.register
+                    scripts.register = async (type, id, scriptPath) => {
+                        await register(type, id, scriptPath)
+                        // The editor script lands and mounts at once: its first message, before the index is set up.
+                        if (id === itagEditorID && !early) early = await handler({ type: 'settings' })
+                    }
+                    const onMessage = scripts.onMessage
+                    scripts.onMessage = async (id, given) => { if (id === itagEditorID) handler = given; return await onMessage(id, given) }
+                }
+                return { version: '3.7.0', platform: 'desktop' }
+            },
+            todos: [],
+            notes: {},
+            initialSettings: { inlineTags: true, inlineTagRegex: custom },
+        })
+        assert.ok(early, 'the early message was answered')
+        assert.strictEqual(early.regex, new RegExp(custom).source, 'with the custom pattern the host will use, not the default')
+        const later = await state.contentScriptHandlers[itagEditorID]({ type: 'settings' })
+        assert.strictEqual(later.regex, early.regex, 'and the same once the index is set up')
     }))
 
     await test('inline tags in notes: the editor builds its patterns from the sources the host accepted, and reads a line only up to SCAN_LIMIT', () => itagRealTimers(async () => {

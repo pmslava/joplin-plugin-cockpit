@@ -166,7 +166,15 @@ export async function setupInlineTagIndex(){
         enabled = false
         console.warn("Cockpit: could not read the inline tag settings", error)
     }
+    syntaxSetUp = true
     if (enabled) await startIndex()
+}
+
+/** isInlineSyntaxSetUp: whether setupInlineTagIndex has compiled the user's patterns yet. Until then inlineSyntax() is the default-compiled value,
+ * and an editor script that mounts in that gap must not be handed it (inlineTagsScripts.ts answers from the settings instead). */
+var syntaxSetUp = false
+export function isInlineSyntaxSetUp(): boolean {
+    return syntaxSetUp
 }
 
 /** isInlineTagsEnabled / inlineSyntax / inlineIndex / inlineIndexGeneration / inlineIndexPending ***************************************************

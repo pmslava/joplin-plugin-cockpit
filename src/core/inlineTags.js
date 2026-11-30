@@ -604,11 +604,15 @@
      * Which line a box may be WRITTEN into: stricter than locate, because a tick changes the user's note. The candidates are only the lines        *
      * parseBody keeps (never a line in a code block, a comment or the front matter) that read `text` and carry a box, in line order.              *
      *                                                                                                                                              *
-     * With `twin` ({ rank, count }: the list drew this line as the rank-th of count lines alike) the line numbers are not consulted at all, since *
-     * a line typed above moves them all: when the note still holds count such lines, the answer is the rank-th; otherwise the one candidate there *
-     * is; otherwise -1. Without a twin (the debug commands, an older caller): line n when it is a candidate, otherwise the one candidate there is, *
-     * otherwise -1. A -1 - no candidate, or several where guessing could tick Tuesday's copy of a Monday task or a snippet inside a fence - means *
-     * the caller writes nothing and answers that the line has changed.                                                                             *
+     * With `twin` ({ rank, count, lines }: the list drew this line as the rank-th of count lines alike, at the line numbers `lines`) twins that   *
+     * moved are refused, never guessed. A line drawn alone (count 1) is the one candidate when there is exactly one, wherever it moved. Twins     *
+     * (count above 1) are taken only while the note holds exactly count candidates at exactly the drawn line numbers: then the rank-th; else -1, *
+     * for a deleted twin, a new one, a twin replaced by another or all of them shifted together alike - and also when `lines` is not known. The  *
+     * review's cases: Monday's and Tuesday's `- [ ] @S standup` with Monday's block deleted must not tick Tuesday's; [Mon, Tue] become [Tue,    *
+     * Wed] must not tick Wednesday's for Tuesday's.                                                                                                *
+     *                                                                                                                                              *
+     * Without a twin (the debug commands, an older caller): line n when it is a candidate, otherwise the one candidate there is, otherwise -1.    *
+     * A -1 means the caller writes nothing, answers that the line has changed and re-reads the note, so the next list is fresh.                   *
      ***********************************************************************************************************************************************/
     function locateBoxLine(body, syntax, n, text, twin){
         var wanted = String(text == null ? '' : text)
@@ -616,8 +620,13 @@
         var rank = twin ? Math.floor(Number(twin.rank)) : NaN
         var count = twin ? Math.floor(Number(twin.count)) : NaN
         if (Number.isFinite(rank) && Number.isFinite(count) && rank >= 0 && rank < count){
-            if (candidates.length === count) return candidates[rank].n
-            return candidates.length === 1 ? candidates[0].n : -1
+            if (count === 1) return candidates.length === 1 ? candidates[0].n : -1
+            var drawn = twin.lines
+            if (!Array.isArray(drawn) || drawn.length !== count || candidates.length !== count) return -1
+            for (var twinIndex = 0; twinIndex < count; twinIndex++){
+                if (typeof drawn[twinIndex] !== 'number' || candidates[twinIndex].n !== drawn[twinIndex]) return -1
+            }
+            return candidates[rank].n
         }
         var start = Math.floor(Number(n))
         for (var index = 0; index < candidates.length; index++){

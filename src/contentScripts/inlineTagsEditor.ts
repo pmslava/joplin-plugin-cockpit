@@ -187,19 +187,20 @@ function applyStyle(view: any, css: string){
 
 /** boxLine / jumpLine ******************************************************************************************************************************
  * Which line of the editor's text a request means. A tick may write only a line the index would keep: boxLine is locateBoxLine - with the list's   *
- * twin position (request.rank of request.count lines alike) the rank-th such line while there are still count of them, without it line n when it   *
- * is one, else the ONE such line, else -1 - so a twin inside a code block, a guess between two identical tasks or a line that only took over the   *
- * number is never ticked. A jump loses nothing when it lands on a twin, so jumpLine tries the same first and then locate (the nearest line that    *
- * reads the same); without a text from the host it takes the line number while it exists. -1 means nothing is done.                                *
+ * twin position (request.rank of request.count lines alike, drawn at request.lines) a line drawn alone wherever it moved and twins only while they *
+ * sit where the list drew them, without it line n when it is one, else the ONE such line, else -1 - so a twin inside a code block, a guess between *
+ * identical tasks, a twin that moved or a line that only took over the number is never ticked. A jump loses nothing when it lands on a twin, so    *
+ * jumpLine tries the same first and then locate (the nearest line that reads the same); without a text from the host it takes the line number      *
+ * while it exists. -1 means nothing is done.                                                                                                       *
  ***************************************************************************************************************************************************/
 function boxLine(view: any, syntax: any, request: any): number {
     if (!syntax || typeof request.text !== "string") return -1
     return InlineTags.locateBoxLine(view.state.doc.toString(), syntax, request.line, request.text, twinOf(request))
 }
 
-// The twin position a request carries, or undefined when it carries none.
+// The twin position a request carries (rank, count and the drawn line numbers), or undefined when it carries none.
 function twinOf(request: any){
-    return request.rank === undefined || request.rank === null ? undefined : { rank: request.rank, count: request.count }
+    return request.rank === undefined || request.rank === null ? undefined : { rank: request.rank, count: request.count, lines: request.lines }
 }
 
 function jumpLine(view: any, syntax: any, request: any): number {

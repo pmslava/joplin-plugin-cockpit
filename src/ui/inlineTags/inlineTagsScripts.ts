@@ -19,10 +19,10 @@
 /** Imports ****************************************************************************************************************************************/
 import joplin from "api"
 import { ContentScriptType } from "api/types"
-import { inlineSyntax, subscribeInlineTagSettings } from "../../core/inlineTagIndex"
+import { inlineSyntax, isInlineSyntaxSetUp, subscribeInlineTagSettings } from "../../core/inlineTagIndex"
 import { enableEditorRoute, openInlineLine, receiveLineBoxAnswer, setInlineLineChecked } from "../../core/inlineLineActions"
 import { isMobile } from "../../core/platform"
-import { getInlineTagColours, isInlineTagsEnabledSetting } from "../../core/settings"
+import { getInlineTagColours, getInlineTagRegexSettings, isInlineTagsEnabledSetting } from "../../core/settings"
 const InlineTags = require("../../core/inlineTags")
 
 /** Variable Setup *********************************************************************************************************************************/
@@ -69,7 +69,10 @@ export async function onInlineTagsEditorMessage(message: any){
         if (message.type === "settings"){
             var enabled = await isInlineTagsEnabledSetting()
             if (!enabled) return { enabled: false }
-            var syntax = inlineSyntax()
+            // The scripts are registered at startup well before the index compiles the user's patterns (index.ts: setupInlineTagScripts, then
+            // setupInlineTagIndex), and until then inlineSyntax() is the default-compiled value. An editor that mounts in that gap is answered
+            // from the settings by the same compile, so it never paints, and never ticks, by the default while the host reads a custom pattern.
+            var syntax = isInlineSyntaxSetUp() ? inlineSyntax() : InlineTags.compile(await getInlineTagRegexSettings())
             var regex = syntax && syntax.tag ? syntax.tag.source : null
             var exclude = syntax && syntax.exclude ? syntax.exclude.source : ""
             return { enabled: true, regex, exclude, css: InlineTags.cssFor(await getInlineTagColours()) }
@@ -109,13 +112,13 @@ async function registerDebugCommands(){
     await joplin.commands.register({
         name: debugOpenInlineLineCommand,
         label: "Cockpit (dev): open an inline tag line",
-        execute: async (noteId: string, n: number, text?: string, rank?: number, count?: number) =>
-            await openInlineLine(noteId, n, text, rank === undefined ? undefined : { rank, count }),
+        execute: async (noteId: string, n: number, text?: string, rank?: number, count?: number, lines?: number[]) =>
+            await openInlineLine(noteId, n, text, rank === undefined ? undefined : { rank, count, lines }),
     })
     await joplin.commands.register({
         name: debugSetInlineLineCheckedCommand,
         label: "Cockpit (dev): set an inline tag line's box",
-        execute: async (noteId: string, n: number, checked: boolean, text?: string, rank?: number, count?: number) =>
-            await setInlineLineChecked(noteId, n, checked, text, rank === undefined ? undefined : { rank, count }),
+        execute: async (noteId: string, n: number, checked: boolean, text?: string, rank?: number, count?: number, lines?: number[]) =>
+            await setInlineLineChecked(noteId, n, checked, text, rank === undefined ? undefined : { rank, count, lines }),
     })
 }

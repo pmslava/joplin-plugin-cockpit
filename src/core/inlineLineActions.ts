@@ -13,8 +13,9 @@
  *                                                      { ok: false, reason: 'failed' }              nothing written: a read or the write failed    *
  *                                                                                                                                                  *
  * `n` is the line's 0-based index into body.split('\n') as the index stored it; `text` is the line's display text as the list DREW it, taken from  *
- * the index only when the caller passes none; `twin` ({ rank, count }) is the list's word that the line was the rank-th of count lines alike, so   *
- * the line is found by what the user saw even when lines were added above it since the list was drawn (locateBoxLine). The panel passes both.      *
+ * the index only when the caller passes none; `twin` ({ rank, count, lines }) is the list's word that the line was the rank-th of count lines      *
+ * alike, drawn at the line numbers `lines`: a line drawn alone is found wherever it moved, twins only while they are where the list drew them      *
+ * (locateBoxLine), and twins that moved are refused, never guessed. The panel passes both.                                                         *
  * A tick writes only a line the index would keep, never a twin in a code block or a guess between two identical tasks; a click may jump more       *
  * leniently (locate). A line whose text is not known is never written.                                                                             *
  *                                                                                                                                                  *
@@ -84,7 +85,7 @@ export function receiveLineBoxAnswer(message: any){
  * previous note - the jump is asked again every OPEN_RETRY_MS until OPEN_BUDGET_MS; a line that is not in the note any more ends the retries at    *
  * once. `reason` on an open without the jump says why: 'no-editor-route', 'rich-text', 'line-changed', 'wrong-note', 'no-editor'.                  *
  ***************************************************************************************************************************************************/
-export async function openInlineLine(noteId: string, n: number, text?: string, twin?: { rank: number, count: number }){
+export async function openInlineLine(noteId: string, n: number, text?: string, twin?: { rank: number, count: number, lines?: number[] }){
     if (typeof noteId !== "string" || !noteId) return { ok: false, reason: "failed" }
     var line = lineNumber(n)
     var wanted = lineText(noteId, line, text)
@@ -117,7 +118,7 @@ export async function openInlineLine(noteId: string, n: number, text?: string, t
  * fails, or throws, answers 'failed' and the chain goes on. Ticks on different notes do not wait for each other.                                   *
  ***************************************************************************************************************************************************/
 export function setInlineLineChecked(noteId: string, n: number, checked: boolean, text?: string,
-    twin?: { rank: number, count: number }): Promise<any> {
+    twin?: { rank: number, count: number, lines?: number[] }): Promise<any> {
     if (typeof noteId !== "string" || !noteId) return Promise.resolve({ ok: false, reason: "failed" })
     var previous = tickChains.get(noteId) || Promise.resolve()
     var result = previous.then(() => tickOnce(noteId, n, checked, text, twin)).catch((error) => {
@@ -139,7 +140,7 @@ export function setInlineLineChecked(noteId: string, n: number, checked: boolean
  *    once.                                                                                                                                         *
  * 2. The data route (tickThroughData).                                                                                                             *
  ***************************************************************************************************************************************************/
-async function tickOnce(noteId: string, n: number, checked: boolean, text?: string, twin?: { rank: number, count: number }){
+async function tickOnce(noteId: string, n: number, checked: boolean, text?: string, twin?: { rank: number, count: number, lines?: number[] }){
     var position = twinOf(twin)
     var line = lineNumber(n)
     var wanted = lineText(noteId, line, text)
@@ -280,14 +281,19 @@ async function markdownEditorShown(){
 }
 
 /** twinOf ******************************************************************************************************************************************
- * The list's { rank, count } as the editor commands and locateBoxLine take it: whole numbers with 0 <= rank < count, or {} when the caller gave    *
- * none (or nonsense), which leaves the line-number rule.                                                                                           *
+ * The list's { rank, count, lines } as the editor commands and locateBoxLine take it: whole numbers with 0 <= rank < count, and `lines` only when  *
+ * it is count whole numbers (otherwise it is left out, which locateBoxLine reads as "not known" and refuses twins); {} when the caller gave no     *
+ * rank and count (or nonsense), which leaves the line-number rule.                                                                                 *
  ***************************************************************************************************************************************************/
 function twinOf(twin: any): any {
     if (!twin || typeof twin !== "object") return {}
     var rank = Math.floor(Number(twin.rank))
     var count = Math.floor(Number(twin.count))
-    return Number.isFinite(rank) && Number.isFinite(count) && rank >= 0 && rank < count ? { rank, count } : {}
+    if (!(Number.isFinite(rank) && Number.isFinite(count) && rank >= 0 && rank < count)) return {}
+    var lines = twin.lines
+    var known = Array.isArray(lines) && lines.length === count
+        && lines.every((line: any) => typeof line === "number" && Number.isInteger(line) && line >= 0)
+    return known ? { rank, count, lines: lines.slice() } : { rank, count }
 }
 
 /** lineText ****************************************************************************************************************************************
