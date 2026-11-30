@@ -23,7 +23,10 @@
  * overlaps itself (one pump does every read: a trigger during a pass is one more pass after it) and stops between chunks once the setting goes off *
  * or the patterns change. Each note is read under the stamp the store holds when its chunk is scheduled; a note whose stamp moves after that is    *
  * simply read once more when the feed brings the new stamp - nothing cleverer. A note whose body is still encrypted (encryption_applied) is left   *
- * unrecorded, so the next pass tries again; a read that fails otherwise is left unrecorded too; Not Found drops the note. A pass first drops what  *
+ * unrecorded, and remembered in memory with its stamp (stillEncrypted): no pass reads it again while that stamp holds - a note whose master key    *
+ * never arrives would otherwise be read on every pass, every sync, for good - until the store's news names it (its decryption rewrites the title,  *
+ * so the record changes and the id is among the fetched ones) or the index starts again. A read that fails otherwise is left unrecorded, and the   *
+ * next pass tries again; Not Found drops the note. A pass first drops what                                                                         *
  * is no longer a candidate: a note trashed, deleted, or now in an excluded notebook. Before the store is ready the pass waits for it (re-armed,    *
  * 4 s doubling to a minute), and the store's "built" news arms it in any case.                                                                     *
  *                                                                                                                                                  *
@@ -141,6 +144,9 @@ var lastSave: Promise<any> = Promise.resolve()
 var saveFailureLogged = false
 // Restored entries whose stamps have not been held against the store's yet (the store was not ready at the restore).
 var restoredUnchecked = false
+// Notes whose body was still encrypted when read, with the stamp they had (id -> stamp): skipped by every pass while that stamp holds, and not
+// counted as pending. Memory only, never in the saved file; emptied when the index starts or stops and when the syntax changes.
+var stillEncrypted = new Map()
 // Counts for the harness and a DevTools console.
 var stats = { passes: 0, reads: 0, encrypted: 0, saves: 0, lastSaveBytes: 0, restore: null, walks: 0 }
 // The candidate count inlineIndexPending() gives before the first pass, kept while neither the store nor the index moved.
@@ -192,7 +198,7 @@ export function inlineIndexPending(): number {
     var key = `${model.revision}|${changeSerial}|${excludedSet.size}`
     if (pendingEstimate.key !== key){
         var count = 0
-        for (var record of model.snapshot()) if (!excludedSet.has(record.parent_id) && index.stampOf(record.id) !== record.user_updated_time) count++
+        for (var record of model.snapshot()) if (!excludedSet.has(record.parent_id) && needsRead(record.id, record.user_updated_time)) count++
         pendingEstimate = { key: key, value: count }
     }
     return pendingEstimate.value
@@ -218,12 +224,17 @@ function viewUsesInlineData(){
 
 /** offerBody ***************************************************************************************************************************************
  * A note body somebody else read, at the given stamp (the note's user_updated_time): parsed and stored, so one body read serves both the rings and *
- * the index. Ignored while the switch is off - off means nothing is kept - and for a body that is still encrypted (the next pass reads it), or a   *
- * note in an excluded notebook.                                                                                                                    *
+ * the index. Ignored while the switch is off - off means nothing is kept - and for a note in an excluded notebook. A body that is still encrypted  *
+ * is not parsed; the note is remembered as one, as the index's own read would remember it, so no pass reads it again while its stamp holds.        *
  ***************************************************************************************************************************************************/
 export function offerBody(id: string, stamp: number, body: string, encrypted?: boolean){
-    if (!enabled || !id || encrypted) return
+    if (!enabled || !id) return
     if (excludedSet.size && isExcluded(id)) return
+    if (encrypted){
+        stillEncrypted.set(id, stamp)
+        changeSerial++
+        return
+    }
     record(id, stamp, InlineTags.parseBody(body, syntax))
     scheduleSave()
 }
@@ -290,10 +301,12 @@ export async function notifyInlineTagSettingsChanged(keys: string[]){
  * The driver's three state changes. Starting registers the excluded-notebook listener (once a session), restores the saved file and arms the       *
  * first pass. Stopping moves the epoch, so a pass or a read in flight stops and keeps nothing, and clears every timer and queue; the index itself  *
  * is emptied by the caller. A new syntax moves the epoch the same way, and the pass it arms reads everything again - the index was emptied, and    *
- * so the file, written under the old key, is rewritten by that pass.                                                                               *
+ * so the file, written under the old key, is rewritten by that pass. All three forget the notes remembered as still encrypted, so each is read     *
+ * once more: at a start, a key that has arrived since is found.                                                                                    *
  ***************************************************************************************************************************************************/
 async function startIndex(){
     passOwed = true
+    stillEncrypted.clear()
     storeWait = storeWaitFirstMs
     await hookExclusionChanges()
     await restoreSaved()
@@ -314,6 +327,7 @@ function stopIndex(){
     walked = null
     walkWanted = false
     restoredUnchecked = false
+    stillEncrypted.clear()
     dirty = false
     changeSerial++
 }
@@ -321,6 +335,7 @@ function stopIndex(){
 function syntaxChanged(){
     epoch++
     queued.clear()
+    stillEncrypted.clear()
     passOwed = true
     restoredUnchecked = false
     dirty = true
@@ -342,6 +357,8 @@ export function inlineIndexStoreNews(news){
         for (var fetchedId of news.fetched){
             var id = String(fetchedId)
             var record = model.get(id)
+            // News of a note remembered as still encrypted is the sign it may have been decrypted: it is read again, whatever its stamp.
+            if (stillEncrypted.delete(id)) changeSerial++
             if (!record || excludedSet.has(record.parent_id)) forget(id)
             else if (index.stampOf(id) !== record.user_updated_time) queued.set(id, true)
         }
@@ -441,7 +458,7 @@ async function runPass(){
     if (!candidates) return
     prune(candidates)
     var list = []
-    candidates.forEach((stamp, id) => { if (index.stampOf(id) !== stamp) list.push(id) })
+    candidates.forEach((stamp, id) => { if (needsRead(id, stamp)) list.push(id) })
     stats.passes++
     passRunning = true
     passRemaining = list.length
@@ -453,7 +470,7 @@ async function runPass(){
             var chunk = []
             for (var id of list.slice(at, at + passChunk)){
                 var stamp = stampNow(id, candidates)
-                if (stamp !== undefined && index.stampOf(id) !== stamp) chunk.push({ id: id, stamp: stamp })
+                if (stamp !== undefined && needsRead(id, stamp)) chunk.push({ id: id, stamp: stamp })
             }
             await Promise.all(chunk.map(note => readOne(note.id, note.stamp, passEpoch)))
             passRemaining = Math.max(0, list.length - at - passChunk)
@@ -605,6 +622,8 @@ async function readOne(id, stamp, readEpoch){
     stats.reads++
     if (Number(note && note.encryption_applied)){
         stats.encrypted++
+        stillEncrypted.set(id, stamp)
+        changeSerial++
         return
     }
     var body = String((note && note.body) || "")
@@ -612,8 +631,15 @@ async function readOne(id, stamp, readEpoch){
     recordCheckboxCounts(id, stamp, body)
 }
 
+// Whether a candidate at this stamp is still to read: the index holds another stamp for it, and it is not a note remembered as still encrypted at
+// that very stamp.
+function needsRead(id, stamp){
+    return index.stampOf(id) !== stamp && stillEncrypted.get(id) !== stamp
+}
+
 // Every write into the index goes through these two, so the save and the pending count know something moved.
 function record(id, stamp, lines){
+    stillEncrypted.delete(id)
     index.set(id, stamp, lines)
     dirty = true
     changeSerial++
@@ -621,6 +647,7 @@ function record(id, stamp, lines){
 
 function forget(id){
     queued.delete(id)
+    stillEncrypted.delete(id)
     if (index.stampOf(id) === null && !index.linesOf(id).length) return
     index.drop(id)
     dirty = true

@@ -18097,7 +18097,7 @@ async function main() {
         assert.deepStrictEqual(ixLines(index, 10), ['+later'])
     })
 
-    await test('inline tag index: a body still encrypted is not recorded and the next pass reads it again; excluded notebooks are skipped until the exclusion goes', async () => {
+    await test('inline tag index: an encrypted note is read once, not on every pass, and again when the store\'s news names it; excluded notebooks are skipped until the exclusion goes', async () => {
         const otherFolder = 'e'.repeat(31) + '2'
         const notes = ixNotes().concat([ixNote(11, '@hidden one', { parent_id: otherFolder }), ixNote(12, '@locked', { encryption_applied: 1 })])
         const state = await ixRun(notes, {
@@ -18109,17 +18109,25 @@ async function main() {
         const reads = state.gets.filter(isAnyBodyRead).map(g => g.path[1])
         assert.ok(!reads.includes(storeId(11)), 'a note in an excluded notebook is not read')
         assert.deepStrictEqual([reads.filter(id => id === storeId(12)).length, index.inlineIndex().stampOf(storeId(12))], [1, null], 'an encrypted body is read and not recorded')
-        assert.strictEqual(index.stats().encrypted, 1)
-        // Decrypted without a new stamp - the case the retry exists for, since no feed row would bring the note again: the next pass reads it.
-        delete state.notes[storeId(12)].encryption_applied
-        await state.withTimers(() => index.offerBody(storeId(12), 1012, '@locked', true))
-        assert.strictEqual(index.inlineIndex().stampOf(storeId(12)), null, 'a ring\'s encrypted body is not taken either')
+        assert.deepStrictEqual([index.stats().encrypted, index.inlineIndexPending()], [1, 0], 'and is not pending')
+        // Its master key never comes: completed syncs and their passes leave it alone while its stamp holds, and so does a ring's encrypted read.
         let mark = state.gets.length
-        await state.withTimers(async () => { await state.syncCompleteHandler({ withErrors: false }) })
-        await firePending(state, IX_PASS_DELAY)
+        for (let sync = 0; sync < 3; sync++){
+            await state.withTimers(async () => { await state.syncCompleteHandler({ withErrors: false }) })
+            await firePending(state, IX_PASS_DELAY)
+            await state.withTimers(() => index.whenIdle())
+        }
+        await state.withTimers(() => index.offerBody(storeId(12), 1012, '', true))
+        assert.deepStrictEqual([bodyReadsSince(state, mark), index.stats().passes, index.inlineIndexPending()], [[], 4, 0], 'three more passes, no read')
+        // Decrypted: Joplin rewrites the title, so the store's drain fetches the note and its news names it; the index reads it again and keeps it.
+        delete state.notes[storeId(12)].encryption_applied
+        state.notes[storeId(12)].title = 'Unlocked'
+        state.pushChange({ item_id: storeId(12), type: 2 })
+        mark = state.gets.length
+        await storeTick(state)
         await state.withTimers(() => index.whenIdle())
-        assert.deepStrictEqual(bodyReadsSince(state, mark), [storeId(12)], 'a completed sync\'s pass reads the one note left unrecorded')
-        assert.deepStrictEqual(ixLines(index, 12), ['@locked'])
+        assert.deepStrictEqual(bodyReadsSince(state, mark), [storeId(12)], 'the news reads it once more')
+        assert.deepStrictEqual([ixLines(index, 12), index.inlineIndex().stampOf(storeId(12))], [['@locked'], 1012], 'decrypted, indexed at its stamp')
         // The exclusion goes: the next pass reads the note it skipped.
         mark = state.gets.length
         await state.withTimers(() => state.setSetting('excludedNotebookIds', ''))
@@ -18133,6 +18141,30 @@ async function main() {
         await firePending(state, IX_PASS_DELAY)
         await state.withTimers(() => index.whenIdle())
         assert.deepStrictEqual([bodyReadsSince(state, mark), index.inlineIndex().stampOf(storeId(11))], [[], null], 'excluded again: dropped, nothing read')
+    })
+
+    await test('inline tag index: a note remembered as encrypted is not pending, not read by the first pass, and read once more when the index starts again', async () => {
+        const state = await ixRun([ixNote(12, '@locked', { encryption_applied: 1 }), ixNote(13, '@open')])
+        const index = ixHandle()
+        await buildStore(state)
+        // A ring read before the first pass found the body encrypted: the note is remembered, and only the other one is pending.
+        await state.withTimers(() => index.offerBody(storeId(12), 1012, '', true))
+        assert.strictEqual(index.inlineIndexPending(), 1, 'the open note only')
+        let mark = state.gets.length
+        await firePending(state, IX_PASS_DELAY)
+        await state.withTimers(() => index.whenIdle())
+        assert.deepStrictEqual([bodyReadsSince(state, mark), index.inlineIndexPending()], [[storeId(13)], 0], 'the pass reads the open note, and nothing is left pending')
+        // Off and on again: the memory goes with the model, and the start's pass reads the encrypted note once - a key may have come meanwhile.
+        await index.whenSaved()
+        await state.withTimers(() => state.setSetting('inlineTags', false))
+        await state.withTimers(() => state.setSetting('inlineTags', true))
+        mark = state.gets.length
+        await firePending(state, IX_PASS_DELAY)
+        await state.withTimers(() => index.whenIdle())
+        await state.withTimers(async () => { await state.syncCompleteHandler({ withErrors: false }) })
+        await firePending(state, IX_PASS_DELAY)
+        await state.withTimers(() => index.whenIdle())
+        assert.deepStrictEqual([bodyReadsSince(state, mark), index.inlineIndexPending()], [[storeId(12)], 0], 'read once at the start, not again at the sync')
     })
 
     await test('inline tag index: a syntax change empties the index and the next pass reads every candidate again; switched off mid-pass the pass stops and keeps nothing', async () => {
