@@ -16,6 +16,10 @@ import { callPluginCommand, createNotebook, setCockpitCheckboxes, setCockpitText
  * profile, as the setting's description says (a content script is registered only at startup) - the restart is the feature. The line actions are
  * reached without the panel through the two commands Cockpit registers only when Joplin runs with `--env dev`, which is also what publishes the
  * command service this spec calls them through. The data API is this throwaway profile's clipper server, on a port no other spec uses.
+ *
+ * On another Joplin version: COCKPIT_E2E_JOPLIN_DIR=<a directory holding an extracted Joplin, as `Joplin.AppImage --appimage-extract` leaves it
+ * in squashfs-root> runs this spec against it instead of the cached 3.6.14 (e2e/launch.ts). The owner runs 3.7.21; extract a COPY of his
+ * AppImage into a scratch directory, never run his own install or touch his profile.
  */
 test.describe('Inline tags in notes (highlighting, open at the line, tick in the note)', () => {
   let joplin: JoplinInstance;
@@ -105,8 +109,9 @@ test.describe('Inline tags in notes (highlighting, open at the line, tick in the
   async function editorState(win: Page) {
     return win.evaluate(() => {
       const content = document.querySelector('.cm-editor .cm-content') as any;
-      const tile = content && content.cmView;
-      const view = tile && tile.rootView ? tile.rootView.view : null;
+      // CodeMirror's view as it hangs on its content element: cmView with rootView up to Joplin 3.6, cmTile with root from 3.7.
+      const tile = content && (content.cmView || content.cmTile);
+      const view = tile ? (tile.rootView ? tile.rootView.view : tile.root ? tile.root.view : null) : null;
       if (!view) return null;
       const selection = view.state.selection.main;
       const line = view.state.doc.lineAt(selection.head);
@@ -126,7 +131,8 @@ test.describe('Inline tags in notes (highlighting, open at the line, tick in the
   async function focusEditor(win: Page): Promise<void> {
     await win.evaluate(() => {
       const content = document.querySelector('.cm-editor .cm-content') as any;
-      content.cmView.rootView.view.focus();
+      const tile = content.cmView || content.cmTile;
+      (tile.rootView ? tile.rootView.view : tile.root.view).focus();
     });
   }
 
@@ -506,7 +512,7 @@ test.describe('Inline tags in notes: the jump settles on a long note, a chip sta
     for (const [label, text] of [['by its text', lineText], ['by its number', undefined]] as const) {
       await callPluginCommand(win, 'openNote', ids.short);
       await expect
-        .poll(async () => win.evaluate(() => (document.querySelector('.cm-editor .cm-content') as any)?.cmView?.rootView?.view?.state.doc.toString()), {
+        .poll(async () => win.evaluate(() => ((c: any) => { const t = c && (c.cmView || c.cmTile); return t ? (t.rootView ? t.rootView.view : t.root ? t.root.view : null) : null; })(document.querySelector('.cm-editor .cm-content'))?.state.doc.toString()), {
           timeout: 30_000,
         })
         .toBe('A short note.');
@@ -518,7 +524,7 @@ test.describe('Inline tags in notes: the jump settles on a long note, a chip sta
         await new Promise<void>((resolve) => {
           const timer = setInterval(() => {
             const scroller = document.querySelector('.cm-editor .cm-scroller') as HTMLElement;
-            const view = (document.querySelector('.cm-editor .cm-content') as any).cmView.rootView.view;
+            const view = ((c: any) => { const t = c && (c.cmView || c.cmTile); return t ? (t.rootView ? t.rootView.view : t.root ? t.root.view : null) : null; })(document.querySelector('.cm-editor .cm-content')) as any;
             out.push([performance.now() - started, scroller.scrollTop, view.state.doc.lineAt(view.state.selection.main.head).number]);
             if (performance.now() - started > 6000) {
               clearInterval(timer);
@@ -534,7 +540,7 @@ test.describe('Inline tags in notes: the jump settles on a long note, a chip sta
       expect(samples[samples.length - 1][2], `${label}: the cursor is on the line`).toBe(note.target + 1);
       // Near the line: the cursor is inside the visible part of the scroller.
       const visible = await win.evaluate(() => {
-        const view = (document.querySelector('.cm-editor .cm-content') as any).cmView.rootView.view;
+        const view = ((c: any) => { const t = c && (c.cmView || c.cmTile); return t ? (t.rootView ? t.rootView.view : t.root ? t.root.view : null) : null; })(document.querySelector('.cm-editor .cm-content')) as any;
         const box = view.scrollDOM.getBoundingClientRect();
         const coords = view.coordsAtPos(view.state.selection.main.head);
         return !!coords && coords.top >= box.top && coords.bottom <= box.bottom;

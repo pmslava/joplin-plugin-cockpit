@@ -23,7 +23,9 @@ import { registerInstance } from './guard';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const CACHE_DIR = path.join(REPO_ROOT, '.e2e-cache');
-const EXTRACT_DIR = path.join(CACHE_DIR, 'squashfs-root');
+// COCKPIT_E2E_JOPLIN_DIR runs the suite against another extracted Joplin (a directory holding its `joplin` binary, as `--appimage-extract`
+// leaves it), e.g. the owner's 3.7 beta for e2e/inline-tags-editor.spec.ts; unset, the cached AppImage of scripts/setup-e2e.sh as always.
+const EXTRACT_DIR = process.env.COCKPIT_E2E_JOPLIN_DIR || path.join(CACHE_DIR, 'squashfs-root');
 const JOPLIN_BINARY = path.join(EXTRACT_DIR, 'joplin');
 const PLUGIN_DIST = path.join(REPO_ROOT, 'dist');
 

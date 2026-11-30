@@ -55,6 +55,8 @@ const realClearTimeout = globalThis.clearTimeout.bind(globalThis)
 var editorRoute = false
 // The ticks waiting for the editor's message, by request id.
 var pendingTicks = new Map<string, (answer: any) => void>()
+// The jumps waiting for the editor's lineShown message, by request id.
+var pendingShows = new Map<string, (answer: any) => void>()
 var requestCounter = 0
 // The tail of each note's chain of ticks (setInlineLineChecked), by note id; an entry goes when its chain is idle, so the map never grows.
 var tickChains = new Map<string, Promise<any>>()
@@ -73,6 +75,17 @@ export function enableEditorRoute(){
  ***************************************************************************************************************************************************/
 export function receiveLineBoxAnswer(message: any){
     var settle = message && typeof message.requestId === "string" ? pendingTicks.get(message.requestId) : null
+    if (!settle) return { ok: false }
+    settle(message.reason ? { ok: !!message.ok, reason: String(message.reason) } : { ok: !!message.ok })
+    return { ok: true }
+}
+
+/** receiveLineShownAnswer **************************************************************************************************************************
+ * The editor script's message { type: 'lineShown', requestId, ok, reason }: settles the jump of that click. One click is one request id, so an     *
+ * answer to an earlier click, or a second answer to this one, finds nothing waiting and is dropped.                                                *
+ ***************************************************************************************************************************************************/
+export function receiveLineShownAnswer(message: any){
+    var settle = message && typeof message.requestId === "string" ? pendingShows.get(message.requestId) : null
     if (!settle) return { ok: false }
     settle(message.reason ? { ok: !!message.ok, reason: String(message.reason) } : { ok: !!message.ok })
     return { ok: true }
@@ -98,16 +111,44 @@ export async function openInlineLine(noteId: string, n: number, text?: string, t
     }
     if (!editorRoute || await isMobile()) return { ok: true, via: "open", reason: "no-editor-route" }
     if (!(await markdownEditorShown())) return { ok: true, via: "open", reason: "rich-text" }
+    var answer = await showInEditor(Object.assign({ noteId, line, text: wanted }, twinOf(twin)))
+    if (!answer) return { ok: true, via: "open", reason: "no-editor" }
+    if (answer.ok) return { ok: true, via: "editor" }
+    return { ok: true, via: "open", reason: answer.reason || "failed" }
+}
+
+/** showInEditor ************************************************************************************************************************************
+ * The jump of ONE click: one request id, sent as cockpitShowLine until the script has answered by either route - the command's return value        *
+ * or its posted { type: 'lineShown', requestId } message - and never again after that. The script acts once per request id however often the       *
+ * request reaches it (it hands back the same answer and scrolls nothing more), so a request repeated while no answer has come back - no editor     *
+ * mounted yet, or a Joplin whose execCommand does not hand the value back - cannot make the note jump twice. Resolves with the answer, or with     *
+ * null when none came within OPEN_BUDGET_MS.                                                                                                       *
+ ***************************************************************************************************************************************************/
+function showInEditor(request: any): Promise<any> {
+    var requestId = `show-${Date.now()}-${++requestCounter}`
     var deadline = Date.now() + OPEN_BUDGET_MS
-    var last = null
-    while (true){
-        last = await runEditorCommand("cockpitShowLine", Object.assign({ noteId, line, text: wanted }, twinOf(twin)))
-        if (last && last.ok) return { ok: true, via: "editor" }
-        if (last) return { ok: true, via: "open", reason: last.reason || "failed" }
-        if (Date.now() + OPEN_RETRY_MS >= deadline) break
-        await delay(OPEN_RETRY_MS)
-    }
-    return { ok: true, via: "open", reason: "no-editor" }
+    return new Promise((resolve) => {
+        var settled = false
+        var settle = (answer: any) => {
+            if (settled) return
+            settled = true
+            pendingShows.delete(requestId)
+            resolve(answer)
+        }
+        pendingShows.set(requestId, settle)
+        // The budget holds even while a request is still out (an editor that never answers).
+        realSetTimeout(() => settle(null), OPEN_BUDGET_MS)
+        // One request out at a time: the next goes only when this one came back with no answer, OPEN_RETRY_MS later.
+        var ask = () => {
+            if (settled) return
+            if (Date.now() >= deadline) return settle(null)
+            runEditorCommand("cockpitShowLine", Object.assign({ requestId }, request)).then((answer) => {
+                if (answer) return settle(answer)
+                if (!settled) realSetTimeout(ask, OPEN_RETRY_MS)
+            })
+        }
+        ask()
+    })
 }
 
 /** setInlineLineChecked ****************************************************************************************************************************

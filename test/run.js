@@ -9268,15 +9268,15 @@ async function main() {
         }
     }))
 
-    await test('inline tags in notes: with the setting on both scripts are registered, desktop and mobile, the editor\'s handler BEFORE its script', () => itagRealTimers(async () => {
+    await test('inline tags in notes: with the setting on both scripts are registered, desktop and mobile, the editor\'s handler right after its script', () => itagRealTimers(async () => {
         for (const platform of ['desktop', 'mobile']){
             const state = await runInlineTags({ platform })
             assert.deepStrictEqual(state.contentScripts, [
                 { type: 'codeMirrorPlugin', id: itagEditorID, scriptPath: './contentScripts/inlineTagsEditor.js' },
                 { type: 'markdownItPlugin', id: itagViewerID, scriptPath: './contentScripts/inlineTagsViewer.js' },
             ], `${platform}: the two scripts, their types and the paths the archive carries`)
-            assert.deepStrictEqual(state.registrationOrder, [`onMessage ${itagEditorID}`, `register ${itagEditorID}`, `register ${itagViewerID}`],
-                `${platform}: an editor that mounts the moment its script lands must already find the handler`)
+            assert.deepStrictEqual(state.registrationOrder, [`register ${itagEditorID}`, `onMessage ${itagEditorID}`, `register ${itagViewerID}`],
+                `${platform}: the handler right after its script - Joplin warns "No such content script" for a handler registered first`)
             assert.ok(typeof state.contentScriptHandlers[itagEditorID] === 'function', `${platform}: the editor script has its handler`)
             for (const file of ['inlineTagsEditor.js', 'inlineTagsViewer.js']){
                 assert.ok(fs.existsSync(path.join(__dirname, '..', 'dist', 'contentScripts', file)), `plugin.config.json must build ${file}`)
@@ -9464,7 +9464,8 @@ async function main() {
         assert.deepStrictEqual(state.editorSeen.filter(each => each.name === 'openNote'), [{ name: 'openNote', id: itagNoteID }], 'opened once, as a row click opens a note')
         const jumps = state.editorSeen.filter(each => each.name === 'cockpitShowLine')
         assert.strictEqual(jumps.length, 3, 'asked again while no editor answered')
-        assert.deepStrictEqual(jumps[0].args[0], { noteId: itagNoteID, line: 1, text: itagTaskText }, 'the line and its text from the index')
+        assert.deepStrictEqual(Object.assign({}, jumps[0].args[0], { requestId: 'id' }), { noteId: itagNoteID, line: 1, text: itagTaskText, requestId: 'id' }, 'the line and its text from the index')
+        assert.ok(/^show-/.test(jumps[0].args[0].requestId) && jumps.every(jump => jump.args[0].requestId === jumps[0].args[0].requestId), 'one request id for the click, repeated as it is')
 
         const gone = await itagEditorRun(async (request) => request.name === 'cockpitShowLine' ? { ok: false, reason: 'line-changed' } : undefined)
         assert.deepStrictEqual(await itagCommand(gone, itagOpenCommand)(itagNoteID, 1), { ok: true, via: 'open', reason: 'line-changed' })
@@ -9892,7 +9893,8 @@ async function main() {
         await itagCommand(state, itagTickCommand)(itagNoteID, 4, true, '@S standup', 1, 2, [1, 4])
         assert.deepStrictEqual(lineBoxRequests(state)[1].args[0].lines, [1, 4], 'and the drawn lines')
         await itagCommand(state, itagOpenCommand)(itagNoteID, 4, '@S standup', 1, 2, [1, 4])
-        assert.deepStrictEqual(state.editorSeen.filter(each => each.name === 'cockpitShowLine')[0].args[0], { noteId: itagNoteID, line: 4, text: '@S standup', rank: 1, count: 2, lines: [1, 4] })
+        assert.deepStrictEqual(Object.assign({}, state.editorSeen.filter(each => each.name === 'cockpitShowLine')[0].args[0], { requestId: 'id' }),
+            { noteId: itagNoteID, line: 4, text: '@S standup', rank: 1, count: 2, lines: [1, 4], requestId: 'id' })
 
         const view = fakeEditorView(itagStandup.join('\n'), itagNoteID)
         const mounted = await mountEditorScript(view, itagSettingsAnswer())
@@ -9928,13 +9930,17 @@ async function main() {
                     wrapped = true
                     const scripts = global.joplin.contentScripts
                     const register = scripts.register
-                    scripts.register = async (type, id, scriptPath) => {
-                        await register(type, id, scriptPath)
-                        // The editor script lands and mounts at once: its first message, before the index is set up.
-                        if (id === itagEditorID && !early) early = await handler({ type: 'settings' })
-                    }
+                    scripts.register = async (type, id, scriptPath) => await register(type, id, scriptPath)
                     const onMessage = scripts.onMessage
-                    scripts.onMessage = async (id, given) => { if (id === itagEditorID) handler = given; return await onMessage(id, given) }
+                    // The editor script mounts at once and its first message arrives the moment the handler is there, before the index is set up.
+                    scripts.onMessage = async (id, given) => {
+                        const done = await onMessage(id, given)
+                        if (id === itagEditorID){
+                            handler = given
+                            if (!early) early = await handler({ type: 'settings' })
+                        }
+                        return done
+                    }
                 }
                 return { version: '3.7.0', platform: 'desktop' }
             },
@@ -10061,6 +10067,88 @@ async function main() {
         other.head = 0
         otherListeners[0]()
         assert.strictEqual(other.dispatched.length, count, 'the user moved on: no scroll back')
+    }))
+
+    // One jump per click on every Joplin version: the click carries one request id, the script answers by return value AND by a posted
+    // lineShown message, acts once per id however often the request comes, and the host stops at the first answer by either route.
+    await test('inline tags in notes: a click whose command hands back nothing is settled by the posted lineShown answer, asked once', () => itagRealTimers(async () => {
+        const state = await itagEditorRun(async (request, current) => {
+            if (request.name !== 'cockpitShowLine') return undefined
+            // A Joplin that does not hand the value back: the script's message is the only answer.
+            const id = request.args[0].requestId
+            setTimeout(() => current.contentScriptHandlers[itagEditorID]({ type: 'lineShown', requestId: id, ok: true }), 100)
+            return undefined
+        })
+        const started = Date.now()
+        assert.deepStrictEqual(await itagCommand(state, itagOpenCommand)(itagNoteID, 1), { ok: true, via: 'editor' })
+        assert.ok(Date.now() - started < 1500, 'settled by the message, long before the 6 s budget')
+        assert.strictEqual(state.editorSeen.filter(each => each.name === 'cockpitShowLine').length, 1, 'asked once: the answer came before a second ask was due')
+        // A late or repeated message for that click, or one for a click nobody waits for, is dropped.
+        const id = state.editorSeen.find(each => each.name === 'cockpitShowLine').args[0].requestId
+        assert.deepStrictEqual(await state.contentScriptHandlers[itagEditorID]({ type: 'lineShown', requestId: id, ok: true }), { ok: false })
+        // Two clicks are two ids.
+        await itagCommand(state, itagOpenCommand)(itagNoteID, 1)
+        const ids = state.editorSeen.filter(each => each.name === 'cockpitShowLine').map(each => each.args[0].requestId)
+        assert.strictEqual(new Set(ids).size, 2)
+    }))
+
+    await test('inline tags in notes: the script acts once per request id - a repeated cockpitShowLine scrolls nothing more - and posts its answer once', () => itagRealTimers(async () => {
+        const view = fakeEditorView(itagBody, '8b'.repeat(16))
+        const mounted = await mountEditorScript(view, itagSettingsAnswer())
+        const before = view.dispatched.length
+        const request = { noteId: itagNoteID, line: 1, text: itagTaskText, requestId: 'show-1' }
+        // Asked three times while the editor still holds the previous note, then the note arrives.
+        const first = mounted.commands.cockpitShowLine(request)
+        const second = mounted.commands.cockpitShowLine(Object.assign({}, request))
+        setTimeout(() => { view.noteId = itagNoteID }, 200)
+        const answers = await Promise.all([first, second])
+        const third = await mounted.commands.cockpitShowLine(Object.assign({}, request))
+        assert.deepStrictEqual([...answers, third], [{ ok: true }, { ok: true }, { ok: true }], 'every ask gets the one answer')
+        assert.strictEqual(view.dispatched.filter(spec => spec.selection).length, 1, 'one jump')
+        assert.strictEqual(view.dispatched.length - before, 1)
+        assert.deepStrictEqual(mounted.posted.filter(message => message.type === 'lineShown'), [{ type: 'lineShown', requestId: 'show-1', ok: true }], 'posted once')
+        // A new click is a new id: it jumps again.
+        assert.deepStrictEqual(await mounted.commands.cockpitShowLine(Object.assign({}, request, { requestId: 'show-2' })), { ok: true })
+        assert.strictEqual(view.dispatched.filter(spec => spec.selection).length, 2)
+    }))
+
+    await test('inline tags in notes: an editor whose settings request finds no handler yet asks again, a bounded number of times', () => itagRealTimers(async () => {
+        // The handler is registered right after the script, so an editor mounting in between is answered with undefined.
+        const view = fakeEditorView(itagBody, itagNoteID)
+        let asked = 0
+        const fake = fakeCodeMirror()
+        const Module = require('module')
+        const load = Module._load
+        const file = path.join(__dirname, '..', 'dist', 'contentScripts', 'inlineTagsEditor.js')
+        delete require.cache[require.resolve(file)]
+        Module._load = function(request){ return fake[request] || load.apply(this, arguments) }
+        try {
+            const script = require(file).default({ postMessage: async (message) => {
+                if (message.type !== 'settings') return undefined
+                asked++
+                return asked < 3 ? undefined : itagSettingsAnswer()
+            } })
+            script.plugin({ cm6: {}, editor: view, joplinExtensions: { noteIdFacet: {} }, addExtension: () => {}, registerCommand: () => {} })
+        } finally {
+            Module._load = load
+        }
+        await new Promise(resolve => setTimeout(resolve, 1200))
+        assert.strictEqual(asked, 3, 'asked until it was answered')
+        assert.strictEqual(fake.decorators.length, 1, 'and then it paints')
+        // Nobody ever answers: it gives up after its few tries.
+        const silent = fakeEditorView(itagBody, itagNoteID)
+        let tries = 0
+        const fake2 = fakeCodeMirror()
+        delete require.cache[require.resolve(file)]
+        Module._load = function(request){ return fake2[request] || load.apply(this, arguments) }
+        try {
+            require(file).default({ postMessage: async () => { tries++; return undefined } })
+                .plugin({ cm6: {}, editor: silent, joplinExtensions: { noteIdFacet: {} }, addExtension: () => {}, registerCommand: () => {} })
+        } finally {
+            Module._load = load
+        }
+        await new Promise(resolve => setTimeout(resolve, 2500))
+        assert.strictEqual(tries, 5, 'five asks, then it stays quiet')
     }))
 
     await test('inline tags in notes: the host stops asking for the jump at the script\'s first answer, whatever it says', () => itagRealTimers(async () => {

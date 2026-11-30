@@ -8,8 +8,10 @@
  * line actions (src/core/inlineLineActions.ts) is switched on for desktop only, as the jump and the in-editor tick are desktop features            *
  * (decision 9).                                                                                                                                    *
  *                                                                                                                                                  *
- * The editor script's handler is registered BEFORE the script itself, so an editor that mounts the moment the script lands still finds someone     *
- * to ask for its settings. The viewer script sends no messages - it reads the settings through markdown-it's pluginOptions.settingValue - so it    *
+ * The editor script's handler is registered right AFTER the script: Joplin (PluginService onContentScriptMessage, the same in 3.6.14 and 3.7.21)   *
+ * warns "No such content script" for a handler whose script is not registered yet, which is what the owner's log showed at every start. An         *
+ * editor that mounts between the two calls and finds no answer to its settings request asks again (the script's bounded retry), so it never        *
+ * stays without settings. The viewer script sends no messages - it reads the settings through markdown-it's pluginOptions.settingValue - so it     *
  * has no handler.                                                                                                                                  *
  *                                                                                                                                                  *
  * A change to any inline-tag setting (subscribeInlineTagSettings, src/core/inlineTagIndex.ts) runs the editor command cockpitInlineTagsRefresh,    *
@@ -20,7 +22,7 @@
 import joplin from "api"
 import { ContentScriptType } from "api/types"
 import { inlineSyntax, isInlineSyntaxSetUp, subscribeInlineTagSettings } from "../../core/inlineTagIndex"
-import { enableEditorRoute, openInlineLine, receiveLineBoxAnswer, setInlineLineChecked } from "../../core/inlineLineActions"
+import { enableEditorRoute, openInlineLine, receiveLineBoxAnswer, receiveLineShownAnswer, setInlineLineChecked } from "../../core/inlineLineActions"
 import { isMobile } from "../../core/platform"
 import { getInlineTagColours, getInlineTagRegexSettings, isInlineTagsEnabledSetting } from "../../core/settings"
 const InlineTags = require("../../core/inlineTags")
@@ -35,14 +37,14 @@ export const debugSetInlineLineCheckedCommand = "cockpit.debugSetInlineLineCheck
 
 /** setupInlineTagScripts ***************************************************************************************************************************
  * Startup's one call into inline-tag highlighting (index.ts, right after setupTitleBar). Reads the switch; when it is on, registers the editor     *
- * script's handler and then the editor script, then the viewer script, switches the editor route on (desktop), subscribes the refresh to the       *
+ * script and then its handler, then the viewer script, switches the editor route on (desktop), subscribes the refresh to the                       *
  * settings, and in a dev-mode Joplin adds the two debug commands. A failure is logged and ends this setup only: startup must go on.                *
  ***************************************************************************************************************************************************/
 export async function setupInlineTagScripts(){
     try {
         if (!(await isInlineTagsEnabledSetting())) return
-        await joplin.contentScripts.onMessage(inlineTagsEditorScriptID, onInlineTagsEditorMessage)
         await joplin.contentScripts.register(ContentScriptType.CodeMirrorPlugin, inlineTagsEditorScriptID, "./contentScripts/inlineTagsEditor.js")
+        await joplin.contentScripts.onMessage(inlineTagsEditorScriptID, onInlineTagsEditorMessage)
         await joplin.contentScripts.register(ContentScriptType.MarkdownItPlugin, inlineTagsViewerScriptID, "./contentScripts/inlineTagsViewer.js")
         if (!(await isMobile())) enableEditorRoute()
         subscribeInlineTagSettings(refreshOpenEditor)
@@ -60,6 +62,7 @@ export async function setupInlineTagScripts(){
  *                                                        could come out otherwise on a slow moment; '' for no exclusion, null for no tags), and    *
  *                                                        cssFor's stylesheet of the four colour pairs.                                             *
  *   { type: 'lineBoxSet', requestId, ok, reason? }    -> the editor's answer to a tick, handed to the tick that waits for it.                      *
+ *   { type: 'lineShown', requestId, ok, reason? }     -> the editor's answer to a jump, handed to the click that waits for it.                     *
  * Anything else is refused with { ok: false }. Nothing here throws: a rejected promise would only surface in the renderer as an unhandled          *
  * rejection, so a failure answers with the switch off, which leaves the editor without chips rather than broken.                                   *
  ***************************************************************************************************************************************************/
@@ -78,6 +81,7 @@ export async function onInlineTagsEditorMessage(message: any){
             return { enabled: true, regex, exclude, css: InlineTags.cssFor(await getInlineTagColours()) }
         }
         if (message.type === "lineBoxSet") return receiveLineBoxAnswer(message)
+        if (message.type === "lineShown") return receiveLineShownAnswer(message)
         return { ok: false }
     } catch (error) {
         console.warn("Cockpit: could not answer the inline tag editor script", error)

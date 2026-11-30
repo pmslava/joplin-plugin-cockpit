@@ -71,6 +71,11 @@ const TICK_WAIT_MS = 1000
 const NOTE_POLL_MS = 100
 /** How long after a jump a restore of the note's old scroll position by Joplin is answered (see keepAfterRestore). */
 const RESTORE_WINDOW_MS = 1500
+/** The settings request is asked at most this often, this far apart, when nothing answers it (see refresh in mount). */
+const SETTINGS_TRIES = 5
+const SETTINGS_RETRY_MS = 400
+/** How many jump request ids an editor remembers (see showLineOnce). */
+const SHOWS_KEPT = 20
 const KINDS = ["hash", "at", "plus", "slash", "other"]
 
 /** NonEmptyRegExp **********************************************************************************************************************************
@@ -314,8 +319,14 @@ function mount(context: InlineTagsEditorContext, editorControl: InlineTagsEditor
         applyStyle(view, on ? answer.css : "")
         view.dispatch({ effects: compartment.reconfigure(highlighter(cmView, cmState, cmLanguage, syntax)) })
     }
-    var refresh = () => Promise.resolve(context.postMessage({ type: "settings" }))
+    // The settings request, asked again a few times when nothing answers: the plugin registers its handler right after this script, so an
+    // editor that mounts in between gets no answer the first time (Joplin answers a message with no handler with undefined).
+    var refresh = (tries = SETTINGS_TRIES) => Promise.resolve(context.postMessage({ type: "settings" }))
         .then((answer: any) => {
+            if (!answer || typeof answer.enabled !== "boolean"){
+                if (tries > 1 && connected()) setTimeout(() => refresh(tries - 1), SETTINGS_RETRY_MS)
+                return
+            }
             try {
                 applySettings(answer)
             } catch (error) {
@@ -323,12 +334,15 @@ function mount(context: InlineTagsEditorContext, editorControl: InlineTagsEditor
             }
         })
         .catch((error: any) => console.warn("Cockpit: the inline tag settings could not be read", error))
+    // The jumps this editor has acted on or is waiting to act on, by request id: one click is one jump, however often its request arrives.
+    var shows = new Map<string, Promise<any>>()
 
     editorControl.registerCommand("cockpitInlineTagsRefresh", () => {
         refresh()
         return { ok: true }
     })
-    editorControl.registerCommand("cockpitShowLine", (request: any) => showLine(view, cmView, flash, connected, currentNoteId, syntaxNow, request))
+    editorControl.registerCommand("cockpitShowLine", (request: any) => showLineOnce(context, shows, request,
+        () => showLine(view, cmView, flash, connected, currentNoteId, syntaxNow, request)))
     editorControl.registerCommand("cockpitSetLineBox", (request: any) => setLineBox(context, view, connected, currentNoteId, syntaxNow, request))
     refresh()
 }
@@ -368,6 +382,27 @@ function keepAfterRestore(view: any, cmView: any, start: number){
     }
     scroller.addEventListener("scroll", onScroll, { passive: true })
     setTimeout(stop, RESTORE_WINDOW_MS)
+}
+
+/** showLineOnce ************************************************************************************************************************************
+ * One jump per request id. The host sends the same request id until an answer has reached it, by the command's return value or by the posted       *
+ * { type: 'lineShown', requestId, ok, reason } message; a request that arrives again - acted on already, or still waiting for the note - gets      *
+ * the first one's answer and moves nothing. The answer is posted once, when the jump has been decided. A request without an id (an older host)     *
+ * is acted on as before. The map keeps the last SHOWS_KEPT ids, so it cannot grow over a session.                                                  *
+ ***************************************************************************************************************************************************/
+function showLineOnce(context: InlineTagsEditorContext, shows: Map<string, Promise<any>>, request: any, act: () => Promise<any>): Promise<any> {
+    var requestId = request && typeof request === "object" && typeof request.requestId === "string" ? request.requestId : ""
+    if (!requestId) return act()
+    var known = shows.get(requestId)
+    if (known) return known
+    var answered = act().then((answer: any) => {
+        Promise.resolve(context.postMessage(Object.assign({ type: "lineShown", requestId }, answer)))
+            .catch((error: any) => console.warn("Cockpit: the inline tag jump could not be reported to the plugin", error))
+        return answer
+    })
+    shows.set(requestId, answered)
+    while (shows.size > SHOWS_KEPT) shows.delete(shows.keys().next().value)
+    return answered
 }
 
 /** showLine ****************************************************************************************************************************************
