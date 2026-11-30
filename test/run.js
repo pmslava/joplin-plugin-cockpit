@@ -11718,7 +11718,7 @@ async function main() {
         const slow = clock(150)
         assert.deepStrictEqual(InlineTags.compile(custom, { now: slow.now }).problems,
             [{ setting: 'tagRegex', reason: 'unsafe' }, { setting: 'excludeRegex', reason: 'unsafe' }], 'every step slow: refused, both')
-        assert.strictEqual(slow.calls(), 4, 'at the first step, which is four budgets slow and needs no second look')
+        assert.strictEqual(slow.calls(), 8, 'at the first step, each timed twice, however slow the first timing was')
         const quick = clock(1)
         assert.deepStrictEqual(InlineTags.compile(custom, { now: quick.now }).problems, [], 'a quick clock: accepted')
         assert.ok(quick.calls() > 100, 'after the whole probe')
@@ -11733,6 +11733,16 @@ async function main() {
         const twice = () => { ticks++; time += ticks === 2 || ticks === 4 ? 40 : 1; return time }
         assert.deepStrictEqual(InlineTags.compile({ tagRegex: custom.tagRegex, excludeRegex: '' }, { now: twice }).problems, [{ setting: 'tagRegex', reason: 'unsafe' }],
             'slow twice: refused')
+        // A first timing far over any budget (a stalled startup) is still timed again: fast the second time, the pattern is kept.
+        time = 0
+        ticks = 0
+        const hugeOnce = () => { ticks++; time += ticks === 2 ? 5000 : 1; return time }
+        assert.deepStrictEqual(InlineTags.compile(custom, { now: hugeOnce }).problems, [], 'one very slow timing, then a quick one: accepted')
+        time = 0
+        ticks = 0
+        const hugeTwice = () => { ticks++; time += ticks === 2 || ticks === 4 ? 5000 : 1; return time }
+        assert.deepStrictEqual(InlineTags.compile({ tagRegex: custom.tagRegex, excludeRegex: '' }, { now: hugeTwice }).problems, [{ setting: 'tagRegex', reason: 'unsafe' }],
+            'two very slow timings: refused')
         let asked = 0
         InlineTags.compile({}, { now: () => { asked++; return 0 } })
         assert.strictEqual(asked, 0, 'the defaults never ask the clock')
@@ -11762,11 +11772,13 @@ async function main() {
         assert.deepStrictEqual(at('p\n\n    ```\n\n- [ ] #a\n#b'), [[4, '#a'], [5, '#b']], 'a fence-shaped line that is indented code opens nothing')
         assert.deepStrictEqual(at('p\n\n    code\n    ```\n\n#after'), [[5, '#after']], 'nor inside indented code')
         assert.deepStrictEqual(at('- item\n\n    ```\n    #in\n    ```\n#out'), [[5, '#out']], 'under an open list it is a fence again')
-        assert.deepStrictEqual(at('- item #a\n  ```\n  #in\n- next #x'), [[0, '#a']], 'a fence left open in a list item runs to the end of the note, as Markdown has it')
+        assert.deepStrictEqual(at('- a\n  ```\n#x\n- [ ] #b'), [[2, '#x'], [3, '#b']], 'a fence left open in a list item ends with the item (CommonMark)')
+        assert.deepStrictEqual(at('- item #a\n  ```\n  #in\n\n    #still in\n- next #x'), [[0, '#a'], [5, '#x']], 'deeper and blank lines stay inside it')
+        assert.deepStrictEqual(at('#a\n```\n#in\n- [ ] #b\n#c'), [[0, '#a']], 'a fence at the top level left open still runs to the end of the note')
     })
 
     await test('inline tags (revision): the parsing rules\' revision is part of every key, so a saved index of older rules is refused; locate\'s reach is the note', () => {
-        assert.strictEqual(InlineTags.RULES_REVISION, 2, 'raised for the review round')
+        assert.strictEqual(InlineTags.RULES_REVISION, 3, 'raised for each change of the rules: 3, a fence ends with its list item')
         assert.strictEqual(JSON.parse(itSyntax.key)[0], InlineTags.RULES_REVISION, 'the key leads with it')
         assert.notStrictEqual(itSyntax.key, JSON.stringify([InlineTags.DEFAULT_TAG_REGEX, InlineTags.DEFAULT_EXCLUDE_REGEX]), 'a key of the foundation\'s rules no longer matches')
         const lines = ['a', 'task #a', 'b']

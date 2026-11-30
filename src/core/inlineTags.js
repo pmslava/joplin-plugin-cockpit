@@ -93,8 +93,8 @@
     /** RULES_REVISION: the revision of the parsing rules, folded into compile()'s key. RAISE IT whenever parseBody could give different lines for
      * the same body (a skip rule, the line shape, the text cut, the scan limit): the key is what empties the index and what refuses a saved index
      * file, and a local test build keeps the plugin version, so without this a file written under the old rules would be trusted. 2: 2.12's
-     * review round (quoted and indented fences, the scan limit, the pattern probe). */
-    var RULES_REVISION = 2
+     * review round (quoted and indented fences, the scan limit, the pattern probe). 3: a fence opened in a list item ends with the item. */
+    var RULES_REVISION = 3
     /** SCAN_LIMIT: how much of one line the tag pattern is run over. A pattern that is merely polynomial (the probe below lets those through when
      * they stay quick) costs what the line's length to that power costs, so a pasted line of minified code could still hold the host for seconds;
      * past this many characters no tag is looked for. The editor and viewer scripts apply the same cap. */
@@ -177,10 +177,11 @@
     /** patternRunsAway *****************************************************************************************************************************
      * The timed half of the safety check, because no static rule catches every shape of catastrophic backtracking. The compiled pattern is run     *
      * over a few families of hostile text of growing size - repeated letters, words, tag-like tokens and digits, each ended by a character that    *
-     * makes the match fail - and a step slower than PROBE_BUDGET_MS refuses it. A slow step is run once more before it counts, so a pause of the   *
-     * machine (a collection, another process) cannot refuse a sane pattern; a step four budgets slow needs no second look. A sane pattern costs a  *
-     * few milliseconds in all: it runs at startup and on a setting change, in the host and in each content script. `now` is the clock, a parameter *
-     * so the harness can drive it.                                                                                                                 *
+     * makes the match fail - and a step slower than PROBE_BUDGET_MS refuses it. A slow step is ALWAYS run once more before it counts, however slow *
+     * it was: a pause of the machine (a collection, another process, a busy startup) must not flip a sane pattern to the default, which would      *
+     * change the key, empty the index, read every note again and refuse the saved file. A hostile pattern still costs a bounded time, as the steps *
+     * grow slowly. A sane pattern costs a few milliseconds in all: it runs at startup and on a setting change, in the host and in each content     *
+     * script. `now` is the clock, a parameter so the harness can drive it.                                                                         *
      ***********************************************************************************************************************************************/
     function patternRunsAway(regex, global, now){
         for (var unit = 0; unit < PROBE_UNITS.length; unit++){
@@ -189,7 +190,7 @@
                 for (var step = 0; step < counts.length; step++){
                     var text = PROBE_UNITS[unit].repeat(counts[step]) + PROBE_TAILS[tail]
                     var took = timeStep(regex, text, global, now)
-                    if (took > PROBE_BUDGET_MS && (took > 4 * PROBE_BUDGET_MS || timeStep(regex, text, global, now) > PROBE_BUDGET_MS)) return true
+                    if (took > PROBE_BUDGET_MS && timeStep(regex, text, global, now) > PROBE_BUDGET_MS) return true
                 }
             }
         }
@@ -472,7 +473,9 @@
      * FENCES AND THEIR CONTAINERS (the 2.12 review): a fence inside a quote is a fence (`> ```` opens one), and it ends where its quote ends, as   *
      * Markdown ends a quoted code block on the first line without the `>`; inside a fence only a closing line at the same quote depth closes it. A *
      * fence-shaped line that is itself indented code (four columns, no open list, after a blank line or inside indented code) is code text, not a  *
-     * fence, so it cannot swallow the rest of the note. A fence left open inside a list item does run to the end of the note, as Markdown has it.  *
+     * fence, so it cannot swallow the rest of the note. A fence opened inside a list item ends with the item, as CommonMark has it: at the first   *
+     * non-blank line indented less than the fence's own line, which is then read afresh. A fence at the top level left open runs to the end of the *
+     * note.                                                                                                                                        *
      ***********************************************************************************************************************************************/
     function parseBody(body, syntax){
         var out = []
@@ -496,6 +499,8 @@
                 var quote = quoteOf(line)
                 // The quote a fence was opened in has ended: so has the fence, and this line is read afresh.
                 if (fence && quote.depth < fence.depth) fence = null
+                // The list item a fence was opened in has ended (a line less indented than the fence's own): so has the fence.
+                if (fence && fence.inList && !lineIsBlank && lineIndent < fence.indent) fence = null
                 var fenceMatch = FENCE.exec(quote.inner)
                 var indentedCodeLine = quote.depth === 0 && !lineIsBlank && lineIndent >= 4 && !inList && (prevLineBlank || inIndentedCode)
                 if (fence){
@@ -504,7 +509,7 @@
                         fenceMatch[2].trim() === '') fence = null
                 } else if (!indentedCodeLine && fenceMatch && !(fenceMatch[1].charAt(0) === '`' && fenceMatch[2].indexOf('`') >= 0)){
                     // A backtick fence's info string cannot hold a backtick: ```a``` is inline code on one line, not a fence.
-                    fence = { char: fenceMatch[1].charAt(0), length: fenceMatch[1].length, depth: quote.depth }
+                    fence = { char: fenceMatch[1].charAt(0), length: fenceMatch[1].length, depth: quote.depth, inList: inList, indent: lineIndent }
                     isFenceLine = true
                 }
             }
