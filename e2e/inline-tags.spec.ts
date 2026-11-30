@@ -1,9 +1,13 @@
 import { test, expect, Page } from '@playwright/test';
+import * as fs from 'fs';
 import * as http from 'http';
+import * as path from 'path';
 import { launchJoplin, closeJoplin, createProfile as createJoplinProfile, JoplinInstance } from './launch';
 import {
+  activateJoplinMenuItem,
   agendaPanel,
   createNotebook,
+  dockCockpitPanelLeft,
   createProfile,
   inlineLinesButtonState,
   inlineLinesByGroup,
@@ -14,7 +18,9 @@ import {
   setCockpitCheckboxes,
   setCockpitSetting,
   toggleInlineLinesButton,
+  PANEL_IFRAME,
   PANEL_REFRESH_TIMEOUT,
+  setJoplinWindowSize,
 } from './helpers';
 
 /**
@@ -40,6 +46,8 @@ test.describe('Inline tag lines in the list (desktop)', () => {
   const API_TOKEN = `cockpit-e2e-ilines-${stamp}`;
   const API_PORT = 41251;
   const ids: Record<string, string> = {};
+  // INLINE_SHOTS=<dir>: Joplin in its dark theme, and a last case that docks the panel and captures it for the owner (skipped without it).
+  const SHOTS_DIR = process.env.INLINE_SHOTS || '';
 
   const isoDay = (offset: number) => {
     const date = new Date(Date.now() + offset * 86400000);
@@ -153,6 +161,7 @@ test.describe('Inline tag lines in the list (desktop)', () => {
       'editor.codeView': true,
       noteVisiblePanes: ['editor', 'viewer'],
       richTextBannerDismissed: true,
+      ...(SHOTS_DIR ? { theme: 2, themeAutoDetect: false, 'editor.migration': 1 } : {}),
     });
     joplin = await launchJoplin({ profileDir });
     await createNotebook(joplin.win, book);
@@ -389,5 +398,59 @@ test.describe('Inline tag lines in the list (desktop)', () => {
       await (await agendaPanel(win)).locator('#inlineLines').screenshot({ path: testInfo.outputPath(`button-released-${theme}.png`) });
       await toggleInlineLinesButton(win);
     }
+  });
+
+  // Opt-in (INLINE_SHOTS=<dir>): the panel docked left in Joplin's dark theme, wide enough to read, captured twice for the owner - the button
+  // pressed with the dated lines under Overdue and Today, and `@Slava` typed with the button released. Lines like the owner's own are seeded
+  // here (not in beforeAll, so the cases above keep their exact lists), so all four chip colours and an open and a ticked box are on screen. Not an
+  // assertion of the look; the cases above prove the behaviour.
+  test('captures the panel for the owner: the button pressed, and @Slava typed', async () => {
+    test.skip(!SHOTS_DIR, 'screenshots only with INLINE_SHOTS=<dir>');
+    test.setTimeout(240_000);
+    const { win } = joplin;
+    fs.mkdirSync(SHOTS_DIR, { recursive: true });
+    const folders = await apiJson('GET', '/folders?limit=100');
+    const folder = (folders.items || []).find((each: any) => each.title === book);
+    const owners: Record<string, Record<string, unknown>> = {
+      supplier: {
+        title: 'Supplier contract', is_todo: 1, todo_due: at(10),
+        body: [`- [ ] +AB //${T} @Slava #Project Call the supplier`, `- [x] +AB //${T} @Slava #Project Send the signed copy`, `- [ ] //${Y} @Slava #Legal Check the penalty clause`].join('\n'),
+      },
+      weekly: {
+        title: 'Weekly meeting', is_todo: 0,
+        body: [`- [ ] //${T} @Anna #Project Agenda for Monday`, `- [ ] +CD //${TM} @Slava Book the room`, `- [x] //${Y} @Slava #Project Minutes sent`].join('\n'),
+      },
+    };
+    for (const [key, fixture] of Object.entries(owners)) ids[`shot-${key}`] = (await apiJson('POST', '/notes', { ...fixture, parent_id: folder.id })).id;
+    await setJoplinWindowSize(win, 1600, 1000);
+    await activateJoplinMenuItem(win, /^Toggle sidebar$/);
+    await win.waitForTimeout(1200);
+    await activateJoplinMenuItem(win, /^Toggle note list$/);
+    await win.waitForTimeout(1500);
+    expect(await dockCockpitPanelLeft(win, PANEL_IFRAME)).toBe(true);
+    await expect.poll(() => inlineLinesButtonState(win), { timeout: 30_000 }).not.toBeNull();
+    if ((await inlineLinesButtonState(win)) === 'false') await toggleInlineLinesButton(win);
+    await expect
+      .poll(async () => (await seededGroups(win))['Today']?.some((row) => row[1] === 'shot-supplier' && row[2].length === 2), { timeout: PANEL_REFRESH_TIMEOUT })
+      .toBe(true);
+    await win.mouse.move(1500, 900);
+    await win.waitForTimeout(1500);
+    await win.locator(PANEL_IFRAME).screenshot({ path: path.join(SHOTS_DIR, 'inline-tags-button-pressed.png') });
+
+    await toggleInlineLinesButton(win);
+    const panel = await agendaPanel(win);
+    const search = panel.locator('#searchFilter');
+    await search.click();
+    await search.fill('@Slava');
+    await panel.waitForTimeout(400);
+    await search.press('Escape');
+    await search.press('Enter');
+    await expect.poll(async () => (await seededGroups(win))['Today']?.some((row) => row[1] === 'shot-supplier'), { timeout: 30_000 }).toBe(true);
+    await win.mouse.move(1500, 900);
+    await win.waitForTimeout(1500);
+    await win.locator(PANEL_IFRAME).screenshot({ path: path.join(SHOTS_DIR, 'inline-tags-at-slava.png') });
+    await search.click();
+    await search.press('Control+a');
+    await search.press('Delete');
   });
 });

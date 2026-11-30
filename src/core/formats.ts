@@ -159,23 +159,35 @@ function everyRowId(items){
 function judgeCheckboxRows(items, quickFilters){
     var shown = []
     var unread = 0
+    var unreadIds = []
     for (var item of items){
         var known = knownCheckboxCounts(item.id)
         if (!known){
             unread++
+            unreadIds.push(item.id)
             continue
         }
         item.checkboxDone = known.done
         item.checkboxTotal = known.total
         if (checkboxCategoryShown(quickFilters, known)) shown.push(item)
     }
-    return { shown: shown, unread: unread }
+    return { shown: shown, unread: unread, unreadIds: unreadIds }
 }
 
-// What a section reports to the render that asked it (viewState.checkboxScan, set by panel.ts while a checkbox filter is released).
-function reportUnread(viewState, unread){
+// What a section reports to the render that asked it (viewState.checkboxScan, set by panel.ts while a checkbox filter is released). Each id once
+// per render (2.12): the carriers' read of an inline view and the Notes section read the same notes, and a note unread in both is one note.
+const unreadReported = new WeakMap()
+
+function reportUnread(viewState, unreadIds){
     var scan = viewState ? viewState.checkboxScan : null
-    if (scan) scan.unread += unread
+    if (!scan) return
+    if (!unreadReported.has(scan)) unreadReported.set(scan, new Set())
+    var seen = unreadReported.get(scan)
+    for (var id of unreadIds){
+        if (seen.has(id)) continue
+        seen.add(id)
+        scan.unread++
+    }
 }
 
 /** renderCheckboxScanLine (2.10) *******************************************************************************************************************
@@ -276,7 +288,9 @@ export function renderInlineLinesHtml(noteId, lines, options?){
     }
     if (!room) return ""
     var syntax = inlineSyntax()
-    var drawn = lines.slice(0, room).map(line => renderInlineLineHtml(noteId, line, syntax, mobile)).join("")
+    // The note's whole list in the index, for each drawn line's twins (twinOf): what a tick or a click carries back with the line's text.
+    var noteLines = inlineIndex().linesOf(noteId)
+    var drawn = lines.slice(0, room).map(line => renderInlineLineHtml(noteId, line, syntax, mobile, InlineLines.twinOf(noteLines, line))).join("")
     var rest = lines.length - Math.min(lines.length, INLINE_LINES_PER_ROW)
     var more = rest > 0 ? `
                     <p class="inline-lines-more">…and ${formatCount(rest)} more line${rest === 1 ? "" : "s"}</p>` : ""
@@ -286,18 +300,21 @@ export function renderInlineLinesHtml(noteId, lines, options?){
             `
 }
 
-function renderInlineLineHtml(noteId, line, syntax, mobile){
+// WHAT THE LIST DREW rides on the line (data-text, data-rank, data-count): the text exactly as the index held it - an attribute, so the browser
+// hands back the very string, entities decoded, never the chips' textContent - and its twins, so a tick or a click names the line the user saw,
+// not whatever sits at its number once the note has changed (onInlineLineChecked / onInlineLineClicked in panelWebview.js).
+function renderInlineLineHtml(noteId, line, syntax, mobile, twin){
     var done = line.box === 1
     var title = mobile ? "" : ` title="${escapeHtml(line.text)}"`
     var box = line.box === 0 || line.box === 1
         ? `
-                        <input type="checkbox" class="inline-line-box"${done ? " checked" : ""} onclick="event.stopPropagation()" onchange="onInlineLineChecked('${noteId}', ${line.n}, this.checked)">`
+                        <input type="checkbox" class="inline-line-box"${done ? " checked" : ""} onclick="event.stopPropagation()" onchange="onInlineLineChecked('${noteId}', ${line.n}, this.checked, this)">`
         : ""
     var text = InlineTagRules.segments(line.text, syntax, line.tags)
         .map(piece => piece.kind ? `<span class="cockpit-itag cockpit-itag--${piece.kind}">${escapeHtml(piece.text)}</span>` : escapeHtml(piece.text))
         .join("")
     return `
-                    <div class="inline-line${done ? " -done" : ""}" data-line="${line.n}" onclick="onInlineLineClicked(event, '${noteId}', ${line.n})"${title}>${box}
+                    <div class="inline-line${done ? " -done" : ""}" data-line="${line.n}" data-text="${escapeHtml(line.text)}" data-rank="${twin.rank}" data-count="${twin.count}" onclick="onInlineLineClicked(event, '${noteId}', ${line.n})"${title}>${box}
                         <span class="inline-line-text">${text}</span>
                     </div>`
 }
@@ -955,7 +972,7 @@ abstract class BaseFormat {
         } else if (checkboxFilter){
             var judged = judgeCheckboxRows(todos, quickFilters)
             todos = judged.shown
-            reportUnread(this.viewState, judged.unread)
+            reportUnread(this.viewState, judged.unreadIds)
         }
         // The inline filter (2.12), after the checkbox judgement and before any drawing cap, so the cap, the footers and the calendars count the
         // narrowed list too. Without a filter the list is handed back untouched.
@@ -1712,7 +1729,7 @@ export async function fetchSectionNotes(profile, viewState, range?){
         more = false
     } else if (checkboxFilter){
         var judged = judgeCheckboxRows(notes, quickFilters)
-        reportUnread(viewState, judged.unread)
+        reportUnread(viewState, judged.unreadIds)
         // The limit keeps the most recently updated of the notes that pass, in the order the store and the listing keep them (newest first, then
         // the id descending), and anything past it is "more" - as is whatever the search's bound left unread (fetched.more). The inline filter
         // (2.12) narrows them first, after the judgement and before the limit, as it does the to-dos.

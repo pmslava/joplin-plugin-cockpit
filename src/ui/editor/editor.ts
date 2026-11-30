@@ -10,6 +10,7 @@ import { getNotebookMap } from "../../core/joplin";
 import { escapeHtml } from "../../core/html";
 import { openPluginDialog } from "../../core/dialog";
 import { editorTemplate } from "./editorTemplate";
+import { isInlineTagsEnabled } from "../../core/inlineTagIndex";
 
 /** Variable Setup *********************************************************************************************************************************/
 var dialog = null;
@@ -48,6 +49,9 @@ export async function openEditor(profileID?, seed?){
     var notebooks = [...(await getNotebookMap()).values()].sort((first, second) => String(first.path).localeCompare(String(second.path)))
     var notebookOptions = `<option value="">All notebooks</option>` + notebooks.map(notebook => `<option value="${escapeHtml(notebook.id)}">${escapeHtml(notebook.path)}</option>`).join("")
     formattedHtml = formattedHtml.replace("<<NOTEBOOK_OPTIONS>>", () => notebookOptions)
+    // The "Inline tags" fieldset (2.12) is drawn hidden and shown only while the setting is on, as the header button is; the field inside it is
+    // loaded and saved either way (editorWebview.js), so a Save never drops it.
+    if (isInlineTagsEnabled()) formattedHtml = formattedHtml.replace(`<fieldset id="inlineTagsFieldset" hidden>`, `<fieldset id="inlineTagsFieldset">`)
     var dialogButtons = isCreate ? createButtons : editButtons
     await joplin.views.dialogs.setButtons(dialog, dialogButtons)
     await joplin.views.dialogs.setHtml(dialog, formattedHtml);

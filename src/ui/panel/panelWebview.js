@@ -2500,11 +2500,21 @@ async function onInlineLinesToggled(){
  ***************************************************************************************************************************************************/
 function onInlineLineClicked(event, noteID, n){
     if (event && event.target && event.target.classList && event.target.classList.contains('inline-line-box')) return
-    void webviewApi.postMessage(['inlineLineClicked', String(noteID || ''), Number(n)])
+    var drawn = inlineLineDrawn(event && (event.currentTarget || event.target))
+    void webviewApi.postMessage(['inlineLineClicked', String(noteID || ''), Number(n), drawn.text, drawn.rank, drawn.count])
 }
 
-function onInlineLineChecked(noteID, n, checked){
-    void webviewApi.postMessage(['inlineLineChecked', String(noteID || ''), Number(n), !!checked])
+function onInlineLineChecked(noteID, n, checked, box){
+    var drawn = inlineLineDrawn(box)
+    void webviewApi.postMessage(['inlineLineChecked', String(noteID || ''), Number(n), !!checked, drawn.text, drawn.rank, drawn.count])
+}
+
+// What the list drew for a line (renderInlineLineHtml in formats.ts): its text exactly as the index held it and its twins, read off the line's
+// own data attributes - never rebuilt from the chips' text - so the host acts on the line the user saw (see twinOf in inlineLines.js).
+function inlineLineDrawn(element){
+    var line = element && element.closest ? element.closest('.inline-line') : null
+    var data = (line && line.dataset) || {}
+    return { text: String(data.text == null ? '' : data.text), rank: Number(data.rank) || 0, count: Number(data.count) || 1 }
 }
 
 /** Custom dropdowns ********************************************************************************************************************************
@@ -4854,7 +4864,7 @@ var EDITOR_FORM_HTML = `
             <label for="showNoCheckboxesCheckbox">Items without checkboxes</label>
         </section>
     </fieldset>
-    <fieldset>
+    <fieldset id="inlineTagsFieldset" hidden>
         <legend>Inline tags</legend>
         <section>
             <input type="checkbox" id="showInlineLinesCheckbox" name="showInlineLines">
@@ -5000,6 +5010,10 @@ function populateEditorNotebooks(){
 // "" / "after" / "title" / "asc" fallbacks so an unset field round-trips sanely.
 function populateEditorForm(profile){
     if (!profile) return
+    // The "Inline tags" fieldset (2.12) is shown only while the setting is on, as the header button is; its checkbox is filled and serialised
+    // either way, so a Save never drops what "Save view into" wrote.
+    var inlineFieldset = editorField('inlineTagsFieldset')
+    if (inlineFieldset) inlineFieldset.hidden = !(typeof readSearchData === 'function' && readSearchData().inlineTags)
     editorField('nameInput').value = profile['name']
     editorField('sortOrderInput').value = profile['sortOrder']
     editorField('searchCriteriaInput').value = profile['searchCriteria']

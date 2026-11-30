@@ -180,7 +180,7 @@ export var editorTemplate = `
             <label for="showNoCheckboxesCheckbox">Items without checkboxes</label>
         </section>
     </fieldset>
-    <fieldset>
+    <fieldset id="inlineTagsFieldset" hidden>
         <legend>Inline tags</legend>
         <section>
             <input type="checkbox" id="showInlineLinesCheckbox" name="showInlineLines">

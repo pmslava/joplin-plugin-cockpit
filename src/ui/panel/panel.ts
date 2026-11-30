@@ -34,6 +34,8 @@ const { drawnRange } = require("../../core/noteSlots");
 // The inline-tag rules (2.12): the typed search split into what Joplin reads and the inline filter (parseQuery), and a tag's kind for the
 // dropdown's names (kindOf). The same UMD file the index, the formats and the harness use.
 const InlineTagRules = require("../../core/inlineTags");
+// The list's line rules (2.12): a tick checks the drawn line's twins (twinOf) before patching the index early.
+const InlineLinesRules = require("../../core/inlineLines");
 
 /** Variable Declaration ***************************************************************************************************************************/
 var panel = null;
@@ -832,10 +834,15 @@ async function eventHandler(message){
         lastScrollTop = 0
         await refreshPanelFastThenFill()
     } else if (message[0] == 'inlineLineClicked'){
-        // A click on an inline-tag line (2.12, brief section 9): the note opens, and on the desktop's Markdown editor at that very line.
-        await openInlineLine(String(message[1] || ""), Number(message[2]))
+        // A click on an inline-tag line (2.12, brief section 9): the note opens, and on the desktop's Markdown editor at that very line - the line
+        // the list drew, named by its text and its twins as well as its number (inlineLineFromMessage). A malformed message does nothing.
+        var clicked = inlineLineFromMessage(message[1], message[2], message[3], message[4], message[5])
+        if (!clicked) return
+        await (openInlineLine as any)(clicked.noteID, clicked.n, clicked.text, { rank: clicked.rank, count: clicked.count })
     } else if (message[0] == 'inlineLineChecked'){
-        await applyInlineLineChecked(String(message[1] || ""), Number(message[2]), !!message[3])
+        var ticked = inlineLineFromMessage(message[1], message[2], message[4], message[5], message[6])
+        if (!ticked) return
+        await applyInlineLineChecked(ticked, !!message[3])
     } else if (message[0] == 'renameNotebookClicked'){
         await runNotebookAction('rename', String(message[1] || ""))
     } else if (message[0] == 'moveNotebookClicked'){
@@ -1232,10 +1239,40 @@ async function applyTodoChecked(todoID, checked){
  ***************************************************************************************************************************************************/
 var inlineTickChains = new Map<string, Promise<any>>()
 
-function applyInlineLineChecked(noteID, n, checked){
-    if (!noteID || !Number.isInteger(n) || n < 0) return Promise.resolve()
+/** inlineLineFromMessage (2.12) ********************************************************************************************************************
+ * A line action's message checked on the host before anything acts on it: the note id a non-empty string, the line number, the rank and the count  *
+ * non-negative integers (the count at least 1, the rank below it), the text a string of at most 400 characters (the index cuts every line there).  *
+ * The text and the twins are what the list DREW (renderInlineLineHtml, twinOf in inlineLines.js), so the editor's actions find the line the user   *
+ * saw, not whatever sits at its number once lines were added above it. Anything else is null, and the action does nothing.                        *
+ ***************************************************************************************************************************************************/
+function inlineLineFromMessage(noteID, n, text, rank, count){
+    var whole = (value) => typeof value === "number" && Number.isInteger(value) && value >= 0
+    if (typeof noteID !== "string" || !noteID || !whole(n) || typeof text !== "string" || text.length > 400) return null
+    if (!whole(rank) || !whole(count) || count < 1 || rank >= count) return null
+    return { noteID: noteID, n: n, text: text, rank: rank, count: count }
+}
+
+// Whether the index's line at the drawn line's number is still that line: the same text and the same twins (twinOf). Only then is it patched early.
+function indexHoldsDrawnLine(drawn){
+    var lines = inlineIndex().linesOf(drawn.noteID)
+    var line = lines.find(each => each.n === drawn.n)
+    if (!line || line.text !== drawn.text || !(line.box === 0 || line.box === 1)) return null
+    var twin = InlineLinesRules.twinOf(lines, line)
+    return twin.rank === drawn.rank && twin.count === drawn.count ? line : null
+}
+
+function applyInlineLineChecked(drawn, checked){
+    var noteID = drawn.noteID
+    // The box in the webview is already flipped. The index's line is patched to match at once - only while it is still the line drawn - so a
+    // repaint that lands before this tick's own (the one after a previous tick of the note, still running) draws the box as the user left it,
+    // not as it was. The tick's result corrects it when nothing was written.
+    var patched = false
+    var line = indexHoldsDrawnLine(drawn)
+    if (line && line.box !== (checked ? 1 : 0)){
+        try { patched = inlineIndex().patchBox(noteID, drawn.n, checked) } catch (error) { patched = false }
+    }
     var previous = inlineTickChains.get(noteID) || Promise.resolve()
-    var run = () => tickInlineLine(noteID, n, checked)
+    var run = () => tickInlineLine(drawn, checked, patched)
     var next = previous.then(run, run)
     inlineTickChains.set(noteID, next)
     var forget = () => { if (inlineTickChains.get(noteID) === next) inlineTickChains.delete(noteID) }
@@ -1243,10 +1280,11 @@ function applyInlineLineChecked(noteID, n, checked){
     return next
 }
 
-async function tickInlineLine(noteID, n, checked){
+async function tickInlineLine(drawn, checked, patched){
+    var noteID = drawn.noteID
     var result: any = null
     try {
-        result = await setInlineLineChecked(noteID, n, checked)
+        result = await (setInlineLineChecked as any)(noteID, drawn.n, checked, drawn.text, { rank: drawn.rank, count: drawn.count })
     } catch (error) {
         console.error("Cockpit: could not set the inline line's box", error)
         result = { ok: false, reason: "failed" }
@@ -1260,7 +1298,16 @@ async function tickInlineLine(noteID, n, checked){
         await refreshPanelFastThenFill()
         return result
     }
+    // Nothing was written. The early patch goes back (unless a re-read already replaced the line), and the repaint is forced past the equality
+    // guard: the markup it draws can equal the last one painted while the box in the webview still shows the user's click.
+    if (patched){
+        var stillPatched = inlineIndex().linesOf(noteID).find(each => each.n === drawn.n && each.text === drawn.text)
+        if (stillPatched && stillPatched.box === (checked ? 1 : 0)){
+            try { inlineIndex().patchBox(noteID, drawn.n, !checked) } catch (error) {}
+        }
+    }
     notifyPanel(result && result.reason === "line-changed" ? "That line has changed in the note" : "Could not change that line in the note")
+    lastRenderedHtml = null
     await refreshPanelFastThenFill()
     return result
 }
@@ -1938,7 +1985,8 @@ async function renderPanelData(options?){
     // index still reading is not an empty view yet, as a scan still reading is not.
     var outsideSearchText = String(viewSearch.rest || "").trim()
     var filteredViewIsEmpty = formatter.getRenderedTodoCount() === 0 && notesHtml === "" && !formatter.drewDatedNotes() && !formatter.drewInlineLines() && !(checkboxScan && checkboxScan.unread) && !(inlinePending > 0)
-    if (outsideSearchText && filteredViewIsEmpty){
+    // While an inline filter is typed there is no peek at all: it would search the rest alone and offer notes without a matching line.
+    if (outsideSearchText && filteredViewIsEmpty && !viewSearch.filter){
         todosHtml += await renderOutsideResultsSection(profile, panelViewState, outsideSearchText)
     }
     // The revealed pin (revealNote's step (c)): a note the active profile cannot list, kept below the list as
