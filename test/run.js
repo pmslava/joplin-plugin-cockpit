@@ -11709,8 +11709,8 @@ async function main() {
         await state.panelMessageHandler(['inlineLineChecked', isId(22), 2, true, ...drawn])
         assert.strictEqual(atWrite, 1, 'already ticked in the index while the write was out, so a repaint in between draws the user\'s box')
         const panelSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'panel', 'panel.ts'), 'utf8')
-        assert.ok(panelSource.includes('(setInlineLineChecked as any)(noteID, drawn.n, checked, drawn.text, { rank: drawn.rank, count: drawn.count })'), 'the tick: text and twins handed on')
-        assert.ok(panelSource.includes('(openInlineLine as any)(clicked.noteID, clicked.n, clicked.text, { rank: clicked.rank, count: clicked.count })'), 'the click: likewise')
+        assert.ok(panelSource.includes('await setInlineLineChecked(noteID, drawn.n, checked, drawn.text, { rank: drawn.rank, count: drawn.count })'), 'the tick: text and twins handed on')
+        assert.ok(panelSource.includes('await openInlineLine(clicked.noteID, clicked.n, clicked.text, { rank: clicked.rank, count: clicked.count })'), 'the click: likewise')
     })
 
     await test('inline tag lines (twins): a malformed line message does nothing - no write, no open, no toast', async () => {

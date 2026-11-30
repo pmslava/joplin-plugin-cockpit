@@ -838,7 +838,7 @@ async function eventHandler(message){
         // the list drew, named by its text and its twins as well as its number (inlineLineFromMessage). A malformed message does nothing.
         var clicked = inlineLineFromMessage(message[1], message[2], message[3], message[4], message[5])
         if (!clicked) return
-        await (openInlineLine as any)(clicked.noteID, clicked.n, clicked.text, { rank: clicked.rank, count: clicked.count })
+        await openInlineLine(clicked.noteID, clicked.n, clicked.text, { rank: clicked.rank, count: clicked.count })
     } else if (message[0] == 'inlineLineChecked'){
         var ticked = inlineLineFromMessage(message[1], message[2], message[4], message[5], message[6])
         if (!ticked) return
@@ -1284,7 +1284,7 @@ async function tickInlineLine(drawn, checked, patched){
     var noteID = drawn.noteID
     var result: any = null
     try {
-        result = await (setInlineLineChecked as any)(noteID, drawn.n, checked, drawn.text, { rank: drawn.rank, count: drawn.count })
+        result = await setInlineLineChecked(noteID, drawn.n, checked, drawn.text, { rank: drawn.rank, count: drawn.count })
     } catch (error) {
         console.error("Cockpit: could not set the inline line's box", error)
         result = { ok: false, reason: "failed" }
