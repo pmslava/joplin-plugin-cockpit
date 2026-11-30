@@ -1,5 +1,7 @@
 {
 	"extraScripts": [
-		"contentScripts/titleBar.ts"
+		"contentScripts/titleBar.ts",
+		"contentScripts/inlineTagsEditor.ts",
+		"contentScripts/inlineTagsViewer.ts"
 	]
 }

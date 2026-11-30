@@ -9160,6 +9160,551 @@ async function main() {
         assert.ok(/overflow: visible/.test(rules), 'the button must stop clipping, or the hover bubble is cut off')
     })
 
+    // ============================================ inline tags in notes (2.12, brief sections 9 and 10): the two content scripts and the line actions
+    // Both scripts are registered at startup only while the Inline tags setting is on (a content script cannot be unregistered), the editor script's
+    // message handler before it. The host half of the panel's two line actions (src/core/inlineLineActions.ts) is driven here through the two
+    // dev-mode commands the e2e spec uses, which exist only when Joplin runs with `--env dev`. The content scripts run in Joplin's renderer, which
+    // the harness does not have: the viewer script is run on the markdown-it the repo already carries, and the editor script on a stand-in for the
+    // three CodeMirror packages it requires at runtime, so their rules are checked by behaviour, not by their source text.
+    const itagNoteID = '5e'.repeat(16)
+    const itagEditorID = 'cockpit-inline-tags-editor'
+    const itagViewerID = 'cockpit-inline-tags-viewer'
+    const itagOpenCommand = 'cockpit.debugOpenInlineLine'
+    const itagTickCommand = 'cockpit.debugSetInlineLineChecked'
+    const itagLines = [
+        '# Plan',
+        '- [ ] +AB //2026-11-30 @Atendee #Project Task description',
+        '- [x] @Slava done thing',
+        'Plain line #note',
+        '- [ ] second @Slava task',
+    ]
+    const itagTaskText = '+AB //2026-11-30 @Atendee #Project Task description'
+    const itagBody = itagLines.join('\n')
+    let itagSeq = 0
+    // One run with Inline tags set as asked (on unless said otherwise). `order` records every content-script registration and handler in the order
+    // the plugin made them: the stub keeps the two in separate places, so the calls are wrapped on the run's own joplin object the first time the
+    // plugin asks for the version info, which it does (platform detection) long before the scripts are set up.
+    const runInlineTags = async (opts) => {
+        const o = opts || {}
+        const order = []
+        let wrapped = false
+        const versionInfo = { version: '3.7.0', platform: o.platform || 'desktop' }
+        const state = await run({
+            dataDir: path.join(tmp, 'inline-tags-' + (++itagSeq)),
+            installationDir: path.join(tmp, 'inline-tags-install'),
+            require: o.platform === 'mobile' ? mobileRequire : desktopRequire,
+            get versionInfo(){
+                if (!wrapped && global.joplin){
+                    wrapped = true
+                    const scripts = global.joplin.contentScripts
+                    const register = scripts.register
+                    const onMessage = scripts.onMessage
+                    scripts.register = async (type, id, scriptPath) => { order.push(`register ${id}`); return await register(type, id, scriptPath) }
+                    scripts.onMessage = async (id, handler) => { order.push(`onMessage ${id}`); return await onMessage(id, handler) }
+                }
+                return versionInfo
+            },
+            todos: [],
+            notes: o.notes || { [itagNoteID]: { id: itagNoteID, title: 'Inline note', is_todo: 0, body: itagBody, user_updated_time: 111, parent_id: 'n'.repeat(32) } },
+            initialSettings: Object.assign({ inlineTags: true }, o.settings || {}),
+            globalValues: o.globalValues,
+            selectedNoteIds: o.selectedNoteIds,
+            appCommands: o.appCommands,
+        })
+        state.registrationOrder = order
+        // The index's handle, taken now: the next run's bundle replaces it.
+        state.inlineIndexHandle = global.CockpitInlineTagIndex
+        return state
+    }
+    const itagCommand = (state, name) => {
+        const command = state.commands.find(c => c.name === name)
+        if (!command) throw new Error(`the command ${name} is not registered`)
+        return command.execute
+    }
+    // What changed between two bodies, as [index, before, after] per differing character (bodies of the same length only).
+    const characterDiff = (before, after) => {
+        assert.strictEqual(after.length, before.length, 'a box change keeps the body\'s length')
+        const out = []
+        for (let index = 0; index < before.length; index++) if (before[index] !== after[index]) out.push([index, before[index], after[index]])
+        return out
+    }
+    const itagDev = { env: 'dev' }
+    // The suite's timer capture (withTimerCapture in harness.js) swaps setTimeout for a recorder while a wrapped handler runs, and two that overlap
+    // can leave the recorder in place for good. These checks wait on real time - the 1.5 s the host gives the editor, the scripts' polling - and
+    // the bundle takes its timer functions when it loads, so each check runs with Node's own timers in place and puts back whatever it found.
+    const itagTimers = require('timers')
+    const itagRealTimers = async (fn) => {
+        const saved = [global.setTimeout, global.clearTimeout]
+        global.setTimeout = itagTimers.setTimeout
+        global.clearTimeout = itagTimers.clearTimeout
+        try {
+            return await fn()
+        } finally {
+            global.setTimeout = saved[0]
+            global.clearTimeout = saved[1]
+        }
+    }
+
+    await test('inline tags in notes: with the setting off nothing is registered - no script, no handler, no command - on desktop and mobile, in dev mode too', () => itagRealTimers(async () => {
+        for (const platform of ['desktop', 'mobile']){
+            const state = await runInlineTags({ platform, settings: { inlineTags: false }, globalValues: itagDev })
+            assert.deepStrictEqual(state.contentScripts, [], `${platform}: no content script`)
+            assert.deepStrictEqual(Object.keys(state.contentScriptHandlers), [], `${platform}: no message handler`)
+            assert.deepStrictEqual(state.registrationOrder, [], `${platform}: no registration call at all`)
+            assert.ok(!state.commands.some(c => c.name === itagOpenCommand || c.name === itagTickCommand), `${platform}: no debug command`)
+            // The setting's own description promises the restart, and a later change must not try to reach an editor that has no script.
+            const calls = state.commandCalls.length
+            await state.setSetting('inlineTagColorAt', '#aa0000 #ffffff')
+            assert.ok(!state.commandCalls.slice(calls).some(c => c.name === 'editor.execCommand'), `${platform}: no refresh is sent while the scripts are not there`)
+        }
+    }))
+
+    await test('inline tags in notes: with the setting on both scripts are registered, desktop and mobile, the editor\'s handler BEFORE its script', () => itagRealTimers(async () => {
+        for (const platform of ['desktop', 'mobile']){
+            const state = await runInlineTags({ platform })
+            assert.deepStrictEqual(state.contentScripts, [
+                { type: 'codeMirrorPlugin', id: itagEditorID, scriptPath: './contentScripts/inlineTagsEditor.js' },
+                { type: 'markdownItPlugin', id: itagViewerID, scriptPath: './contentScripts/inlineTagsViewer.js' },
+            ], `${platform}: the two scripts, their types and the paths the archive carries`)
+            assert.deepStrictEqual(state.registrationOrder, [`onMessage ${itagEditorID}`, `register ${itagEditorID}`, `register ${itagViewerID}`],
+                `${platform}: an editor that mounts the moment its script lands must already find the handler`)
+            assert.ok(typeof state.contentScriptHandlers[itagEditorID] === 'function', `${platform}: the editor script has its handler`)
+            for (const file of ['inlineTagsEditor.js', 'inlineTagsViewer.js']){
+                assert.ok(fs.existsSync(path.join(__dirname, '..', 'dist', 'contentScripts', file)), `plugin.config.json must build ${file}`)
+            }
+        }
+    }))
+
+    await test('inline tags in notes: the settings answer, and a changed colour sends the refresh to the open editor', () => itagRealTimers(async () => {
+        const state = await runInlineTags()
+        const handler = state.contentScriptHandlers[itagEditorID]
+        const InlineTags = require('../src/core/inlineTags')
+        const first = await handler({ type: 'settings' })
+        assert.deepStrictEqual(first, {
+            enabled: true, regex: InlineTags.DEFAULT_TAG_REGEX, exclude: InlineTags.DEFAULT_EXCLUDE_REGEX, css: InlineTags.cssFor(InlineTags.DEFAULT_COLOURS),
+        }, 'the two patterns as typed (the script compiles them with the same compile) and cssFor\'s stylesheet')
+        const calls = state.commandCalls.length
+        await state.setSetting('inlineTagColorAt', '#aa0000 #ffffff')
+        const refreshes = state.commandCalls.slice(calls).filter(c => c.name === 'editor.execCommand')
+        assert.deepStrictEqual(refreshes.map(c => c.args[0].name), ['cockpitInlineTagsRefresh'], 'one refresh per change, to the editor command')
+        const second = await handler({ type: 'settings' })
+        assert.ok(second.css.includes('.cockpit-itag--at{background-color:#aa0000;color:#ffffff;}'), 'and the next answer carries the new colours')
+        await state.setSetting('inlineTags', false)
+        assert.deepStrictEqual(await handler({ type: 'settings' }), { enabled: false }, 'switched off after startup: the script paints nothing')
+        for (const payload of [null, undefined, 'settings', 42, { type: 'somethingElse' }]){
+            assert.deepStrictEqual(await handler(payload), { ok: false }, `the payload ${JSON.stringify(payload)} is refused`)
+        }
+    }))
+
+    await test('inline tags in notes: the two debug commands exist only when Joplin runs in dev mode, never in a normal run', () => itagRealTimers(async () => {
+        for (const globalValues of [undefined, { env: 'prod' }]){
+            const state = await runInlineTags({ globalValues })
+            assert.ok(!state.commands.some(c => c.name === itagOpenCommand || c.name === itagTickCommand),
+                `env ${JSON.stringify(globalValues)}: the line actions are the panel's, a normal Joplin has no command for them`)
+        }
+        const dev = await runInlineTags({ globalValues: itagDev })
+        assert.deepStrictEqual(dev.commands.filter(c => c.name.startsWith('cockpit.debug')).map(c => c.name), [itagOpenCommand, itagTickCommand])
+    }))
+
+    await test('inline tags in notes: the data route changes exactly one character, and the index has the box before the feed', () => itagRealTimers(async () => {
+        const state = await runInlineTags({ globalValues: itagDev })
+        state.inlineIndexHandle.offerBody(itagNoteID, 111, itagBody)
+        const tick = itagCommand(state, itagTickCommand)
+        const gate = await state.triggers.storeServesAction()
+        const result = await tick(itagNoteID, 1, true)
+        assert.deepStrictEqual(result, { ok: true, via: 'api', written: true, storePath: gate }, 'written through the data API; storePath is the own-write gate\'s answer')
+        assert.strictEqual(state.notePuts.length, 1, 'ONE write')
+        assert.deepStrictEqual(Object.keys(state.notePuts[0].fields), ['body'], 'of the body alone')
+        assert.deepStrictEqual(characterDiff(itagBody, state.notePuts[0].body), [[itagLines[0].length + 1 + 3, ' ', 'x']], 'exactly the box character changed')
+        const line = state.inlineIndexHandle.inlineIndex().linesOf(itagNoteID).find(each => each.n === 1)
+        assert.strictEqual(line.box, 1, 'noteBodyWritten re-parsed the written body')
+        assert.strictEqual(state.inlineIndexHandle.inlineIndex().stampOf(itagNoteID), 111, 'and kept the stamp, so the feed\'s new one still re-reads the note once')
+        // Set, never toggle: the same tick again writes nothing.
+        const again = await tick(itagNoteID, 1, true)
+        assert.deepStrictEqual(again, { ok: true, via: 'api', written: false, storePath: false })
+        assert.strictEqual(state.notePuts.length, 1, 'a repeated tick writes nothing')
+        const untick = await tick(itagNoteID, 2, false)
+        assert.strictEqual(untick.ok, true)
+        assert.deepStrictEqual(characterDiff(state.notePuts[0].body, state.notePuts[1].body).map(change => change.slice(1)), [['x', ' ']], 'unticking clears the one character')
+    }))
+
+    await test('inline tags in notes: the data route finds a moved line by its text, and writes nothing for a vanished one', () => itagRealTimers(async () => {
+        const state = await runInlineTags({ globalValues: itagDev })
+        state.inlineIndexHandle.offerBody(itagNoteID, 111, itagBody)
+        const tick = itagCommand(state, itagTickCommand)
+        // Two lines typed above the task since the index read the note.
+        const moved = ['# Plan', 'new one', 'new two', ...itagLines.slice(1)].join('\n')
+        state.notes[itagNoteID].body = moved
+        state.notes[itagNoteID].user_updated_time = 222
+        assert.strictEqual((await tick(itagNoteID, 1, true)).ok, true)
+        const changes = characterDiff(moved, state.notePuts[0].body)
+        assert.deepStrictEqual(changes, [[moved.indexOf('- [ ] +AB') + 3, ' ', 'x']], 'the box of the line two below, the one with the stored text')
+        // The line is gone: nothing is written, and the fresh body goes into the index.
+        const vanished = ['# Plan', 'Plain line #note'].join('\n')
+        state.notes[itagNoteID].body = vanished
+        state.notes[itagNoteID].user_updated_time = 333
+        const puts = state.notePuts.length
+        assert.deepStrictEqual(await tick(itagNoteID, 4, true, 'second @Slava task'), { ok: false, reason: 'line-changed' })
+        assert.strictEqual(state.notePuts.length, puts, 'a line that cannot be found changes nothing')
+        assert.strictEqual(state.inlineIndexHandle.inlineIndex().stampOf(itagNoteID), 333, 'the note is re-read into the index')
+        assert.deepStrictEqual(state.inlineIndexHandle.inlineIndex().linesOf(itagNoteID).map(each => each.text), ['Plain line #note'])
+        // A line the index never stored and the caller does not name: it cannot be told from its neighbours.
+        assert.deepStrictEqual(await tick(itagNoteID, 0, true), { ok: false, reason: 'line-changed' })
+        assert.deepStrictEqual(await tick(itagNoteID, 1, true, 'Plain line #note'), { ok: false, reason: 'line-changed' }, 'nor a line without a box')
+        assert.strictEqual(state.notePuts.length, puts)
+    }))
+
+    await test('inline tags in notes: a failed write reports failed and leaves the index alone; an unreadable note writes nothing', () => itagRealTimers(async () => {
+        const state = await runInlineTags({ globalValues: itagDev })
+        state.inlineIndexHandle.offerBody(itagNoteID, 111, itagBody)
+        const tick = itagCommand(state, itagTickCommand)
+        state.onDataPut = async () => { throw new Error('refused') }
+        assert.deepStrictEqual(await tick(itagNoteID, 1, true), { ok: false, reason: 'failed' })
+        state.onDataPut = null
+        assert.strictEqual(state.inlineIndexHandle.inlineIndex().linesOf(itagNoteID).find(each => each.n === 1).box, 0, 'noteBodyWritten is not called for a write that failed')
+        const puts = state.notePuts.length
+        assert.deepStrictEqual(await tick('7a'.repeat(16), 1, true, itagTaskText), { ok: false, reason: 'failed' }, 'a note that cannot be read')
+        state.notes[itagNoteID].encryption_applied = 1
+        assert.deepStrictEqual(await tick(itagNoteID, 1, true), { ok: false, reason: 'failed' }, 'an encrypted body is not a body')
+        assert.strictEqual(state.notePuts.length, puts)
+    }))
+
+    // The open editor, stood in for by `editor.execCommand`: `answer` decides what the command hands back and whether the script's message comes.
+    const itagEditorRun = async (answer, extra) => {
+        const seen = []
+        let state = null
+        const appCommands = {
+            'editor.execCommand': async (request) => {
+                seen.push(request)
+                return await answer(request, state)
+            },
+            openNote: async (id) => { seen.push({ name: 'openNote', id }) },
+        }
+        state = await runInlineTags(Object.assign({ globalValues: itagDev, selectedNoteIds: [itagNoteID], appCommands }, extra || {}))
+        state.inlineIndexHandle.offerBody(itagNoteID, 111, itagBody)
+        state.editorSeen = seen
+        return state
+    }
+    const lineBoxRequests = (state) => state.editorSeen.filter(request => request.name === 'cockpitSetLineBox')
+
+    await test('inline tags in notes: a tick on the note open in the Markdown editor goes to the editor, by its return value or by its message', () => itagRealTimers(async () => {
+        const byReturn = await itagEditorRun(async (request) => request.name === 'cockpitSetLineBox' ? { ok: true } : undefined)
+        assert.deepStrictEqual(await itagCommand(byReturn, itagTickCommand)(itagNoteID, 1, true), { ok: true, via: 'editor' })
+        const [request] = lineBoxRequests(byReturn)
+        assert.deepStrictEqual(Object.assign({}, request.args[0], { requestId: 'id' }), { noteId: itagNoteID, line: 1, text: itagTaskText, checked: true, requestId: 'id' },
+            'the script gets the note, the stored line and its text, and the state to SET')
+        assert.strictEqual(byReturn.notePuts.length, 0, 'nothing goes through the data API: the editor saves the note itself')
+        assert.strictEqual(byReturn.inlineIndexHandle.inlineIndex().linesOf(itagNoteID).find(each => each.n === 1).box, 1, 'patchBox: the list shows the tick at once')
+
+        const byMessage = await itagEditorRun(async (request, state) => {
+            if (request.name !== 'cockpitSetLineBox') return undefined
+            setTimeout(() => state.contentScriptHandlers[itagEditorID]({ type: 'lineBoxSet', requestId: request.args[0].requestId, ok: true }), 50)
+            return undefined
+        })
+        const started = Date.now()
+        assert.deepStrictEqual(await itagCommand(byMessage, itagTickCommand)(itagNoteID, 1, true), { ok: true, via: 'editor' })
+        assert.ok(Date.now() - started < 1000, 'the message settles the tick as soon as it comes')
+        assert.strictEqual(byMessage.notePuts.length, 0)
+    }))
+
+    await test('inline tags in notes: an editor that does not answer in time falls through to the data route exactly once', () => itagRealTimers(async () => {
+        let late = null
+        const state = await itagEditorRun(async (request) => {
+            if (request.name === 'cockpitSetLineBox') late = request.args[0].requestId
+            return undefined
+        })
+        const started = Date.now()
+        const result = await itagCommand(state, itagTickCommand)(itagNoteID, 1, true)
+        assert.ok(Date.now() - started >= 1400, 'the host waits the 1.5 s the brief gives the editor')
+        assert.strictEqual(result.via, 'api')
+        assert.strictEqual(lineBoxRequests(state).length, 1, 'the editor is asked once')
+        assert.strictEqual(state.notePuts.length, 1, 'and the data route writes once')
+        // The editor's answer arriving now finds nobody waiting: no second write, no second patch.
+        assert.deepStrictEqual(await state.contentScriptHandlers[itagEditorID]({ type: 'lineBoxSet', requestId: late, ok: true }), { ok: false })
+        assert.strictEqual(state.notePuts.length, 1)
+    }))
+
+    await test('inline tags in notes: the editor\'s refusals - another note goes the data route, a line gone from the editor writes nothing', () => itagRealTimers(async () => {
+        const wrong = await itagEditorRun(async (request) => request.name === 'cockpitSetLineBox' ? { ok: false, reason: 'wrong-note' } : undefined)
+        const started = Date.now()
+        assert.strictEqual((await itagCommand(wrong, itagTickCommand)(itagNoteID, 1, true)).via, 'api')
+        assert.ok(Date.now() - started < 1000, 'at once, without waiting out the timeout')
+        assert.strictEqual(wrong.notePuts.length, 1)
+
+        const gone = await itagEditorRun(async (request) => request.name === 'cockpitSetLineBox' ? { ok: false, reason: 'line-changed' } : undefined)
+        assert.deepStrictEqual(await itagCommand(gone, itagTickCommand)(itagNoteID, 1, true), { ok: false, reason: 'line-changed' })
+        assert.strictEqual(gone.notePuts.length, 0, 'the editor\'s text is newer than the saved body, so nothing is written under it')
+
+        // Not the note in the editor, the Rich Text editor, mobile: the editor is never asked.
+        for (const extra of [{ selectedNoteIds: ['8b'.repeat(16)] }, { selectedNoteIds: [itagNoteID, '8b'.repeat(16)] }, { globalValues: { env: 'dev', 'editor.codeView': false } }, { platform: 'mobile' }]){
+            const state = await itagEditorRun(async () => ({ ok: true }), extra)
+            assert.strictEqual((await itagCommand(state, itagTickCommand)(itagNoteID, 1, true)).via, 'api', JSON.stringify(extra))
+            assert.strictEqual(lineBoxRequests(state).length, 0, `${JSON.stringify(extra)}: the editor is not asked`)
+        }
+    }))
+
+    await test('inline tags in notes: a click opens the note, then retries the jump until the editor answers; Rich Text and mobile only open', () => itagRealTimers(async () => {
+        let calls = 0
+        const state = await itagEditorRun(async (request) => {
+            if (request.name !== 'cockpitShowLine') return undefined
+            calls++
+            return calls < 3 ? undefined : { ok: true }
+        })
+        const result = await itagCommand(state, itagOpenCommand)(itagNoteID, 1)
+        assert.deepStrictEqual(result, { ok: true, via: 'editor' })
+        assert.deepStrictEqual(state.editorSeen.filter(each => each.name === 'openNote'), [{ name: 'openNote', id: itagNoteID }], 'opened once, as a row click opens a note')
+        const jumps = state.editorSeen.filter(each => each.name === 'cockpitShowLine')
+        assert.strictEqual(jumps.length, 3, 'asked again while no editor answered')
+        assert.deepStrictEqual(jumps[0].args[0], { noteId: itagNoteID, line: 1, text: itagTaskText }, 'the line and its text from the index')
+
+        const gone = await itagEditorRun(async (request) => request.name === 'cockpitShowLine' ? { ok: false, reason: 'line-changed' } : undefined)
+        assert.deepStrictEqual(await itagCommand(gone, itagOpenCommand)(itagNoteID, 1), { ok: true, via: 'open', reason: 'line-changed' })
+        assert.strictEqual(gone.editorSeen.filter(each => each.name === 'cockpitShowLine').length, 1, 'a line that is not there is not asked for again')
+
+        for (const [extra, reason] of [[{ globalValues: { env: 'dev', 'editor.codeView': false } }, 'rich-text'], [{ platform: 'mobile' }, 'no-editor-route']]){
+            const only = await itagEditorRun(async () => ({ ok: true }), extra)
+            assert.deepStrictEqual(await itagCommand(only, itagOpenCommand)(itagNoteID, 1), { ok: true, via: 'open', reason })
+            assert.strictEqual(only.editorSeen.filter(each => each.name === 'cockpitShowLine').length, 0, `${reason}: no jump is asked for`)
+            assert.strictEqual(only.editorSeen.filter(each => each.name === 'openNote').length, 1, `${reason}: the note is still opened`)
+        }
+        const refused = await itagEditorRun(async () => undefined, { appCommands: { openNote: async () => { throw new Error('no such note') } } })
+        assert.deepStrictEqual(await itagCommand(refused, itagOpenCommand)(itagNoteID, 1), { ok: false, reason: 'failed' })
+    }))
+
+    await test('inline tags in notes: the viewer script draws chips by the shared rules, and nothing at all for a render that goes back to Markdown', () => itagRealTimers(async () => {
+        const MarkdownIt = require('markdown-it')
+        const file = path.join(__dirname, '..', 'dist', 'contentScripts', 'inlineTagsViewer.js')
+        delete require.cache[require.resolve(file)]
+        const viewer = require(file).default({})
+        const InlineTags = require('../src/core/inlineTags')
+        const render = (source, options, settings) => {
+            const md = new MarkdownIt({ html: true })
+            const values = Object.assign({ inlineTags: true }, settings || {})
+            viewer.plugin(md, Object.assign({ settingValue: (key) => values[key] }, options || {}))
+            return md.render(source)
+        }
+        const source = [
+            '- [ ] +AB //2026-11-30 @Atendee #Project Task description',
+            '',
+            'Plain #123 and #C0FF1E and `#incode` and **bold**#glued and @after',
+            '',
+            '```',
+            '#infence @infence',
+            '```',
+            '',
+            '    #indented code',
+            '',
+            '<!-- #incomment -->',
+            '',
+            'A [link #inlink](https://example.com/#frag) and <code>#inhtmlcode</code>',
+        ].join('\n')
+        const html = render(source)
+        const chips = [...html.matchAll(/<span class="cockpit-itag cockpit-itag--([a-z]+)">([^<]*)<\/span>/g)].map(m => `${m[1]} ${m[2]}`)
+        assert.deepStrictEqual(chips, ['plus +AB', 'slash //2026-11-30', 'at @Atendee', 'hash #Project', 'at @after', 'hash #inlink'],
+            'the tags the index keeps, and none in code, a fence, indented code, a comment, an excluded #123 or #C0FF1E, or glued to bold text')
+        assert.strictEqual(html.split('<style>').length - 1, 1, 'one style token per render')
+        assert.ok(html.startsWith('<style>' + InlineTags.cssFor(InlineTags.DEFAULT_COLOURS) + '</style>'), 'carrying cssFor\'s stylesheet, first')
+        assert.ok(render(source, {}, { inlineTagColorAt: '#aa0000 #ffffff' }).includes('.cockpit-itag--at{background-color:#aa0000;color:#ffffff;}'),
+            'the colours are read for every render')
+        // The Rich Text gate: TinyMCE (and every other render that is turned back into Markdown) asks with bodyOnly.
+        const plain = new MarkdownIt({ html: true }).render(source)
+        assert.strictEqual(render(source, { bodyOnly: true }), plain, 'with bodyOnly the render is exactly as without the script')
+        assert.strictEqual(render(source, {}, { inlineTags: false }), plain, 'and with the switch turned off after startup')
+        assert.strictEqual(render('No tags here at all.'), new MarkdownIt({ html: true }).render('No tags here at all.'), 'and a note without tags gets no style')
+        // An app whose settingValue answers with a promise: the defaults until the first answer lands, then the answer.
+        const later = require(file).default({})
+        const asyncRender = () => {
+            const md = new MarkdownIt({ html: true })
+            later.plugin(md, { settingValue: (key) => Promise.resolve({ inlineTags: true }[key]) })
+            return md.render('@x')
+        }
+        assert.ok(!asyncRender().includes('cockpit-itag'), 'nothing before the switch is known')
+        return new Promise(resolve => setTimeout(resolve, 0)).then(() => {
+            assert.ok(asyncRender().includes('<span class="cockpit-itag cockpit-itag--at">@x</span>'), 'and chips once it is')
+        })
+    }))
+
+    // The editor script, mounted on a stand-in for @codemirror/view, /state and /language (which Joplin hands the script at runtime and the repo
+    // does not install): each stand-in records what the script built, and the view applies changes and selections to a plain text.
+    const fakeCodeMirror = () => {
+        const fake = { decorators: [], listeners: [] }
+        const none = { none: true, map(){ return this } }
+        fake['@codemirror/view'] = {
+            Decoration: { none, mark: (spec) => ({ mark: spec.class }), line: (spec) => ({ line: spec.class, range: (at) => ({ line: spec.class, at }) }), set: (ranges) => ({ ranges, map(){ return this } }) },
+            MatchDecorator: class { constructor(config){ fake.decorators.push(config) } createDeco(){ return { built: true } } updateDeco(update, value){ return value } },
+            ViewPlugin: { fromClass: (cls, spec) => ({ viewPlugin: cls, spec }) },
+            EditorView: {
+                scrollIntoView: (at, options) => ({ scrollIntoView: at, y: options && options.y }),
+                decorations: { from: (field) => ({ decorationsFrom: field }) },
+                updateListener: { of: (listener) => { fake.listeners.push(listener); return { updateListener: listener } } },
+            },
+        }
+        fake['@codemirror/state'] = {
+            Compartment: class { of(extension){ return { compartmentOf: extension } } reconfigure(extension){ return { reconfigure: extension } } },
+            StateEffect: { define: () => ({ of: (value) => ({ flash: value }) }) },
+            StateField: { define: (spec) => ({ field: spec }) },
+        }
+        fake['@codemirror/language'] = { syntaxTree: (state) => state.tree }
+        return fake
+    }
+    const fakeEditorView = (text, noteId) => {
+        const elements = {}
+        const view = {
+            text, noteId, dispatched: [], focused: 0, codeAt: new Set(),
+            dom: {
+                isConnected: true,
+                ownerDocument: {
+                    getElementById: (id) => elements[id] || null,
+                    createElement: () => ({}),
+                    head: { appendChild: (element) => { elements[element.id] = element } },
+                },
+            },
+            elements,
+            dispatch(spec){
+                this.dispatched.push(spec)
+                if (spec.changes) this.text = this.text.slice(0, spec.changes.from) + spec.changes.insert + this.text.slice(spec.changes.to)
+                if (spec.selection) this.head = spec.selection.anchor
+            },
+            focus(){ this.focused++ },
+        }
+        Object.defineProperty(view, 'state', { get(){
+            const lines = view.text.split('\n')
+            return {
+                doc: {
+                    toJSON: () => lines.slice(),
+                    line: (number) => ({ from: lines.slice(0, number - 1).reduce((sum, line) => sum + line.length + 1, 0), text: lines[number - 1] }),
+                },
+                facet: () => view.noteId,
+                selection: { main: { head: view.head || 0 } },
+                // The syntax tree: a position the test marked as code resolves inside an InlineCode node, every other one in a Paragraph.
+                tree: { resolveInner: (at) => view.codeAt.has(at) ? { name: 'InlineCode', parent: { name: 'Paragraph', parent: null } } : { name: 'Paragraph', parent: null } },
+            }
+        } })
+        return view
+    }
+    const mountEditorScript = async (view, answer, control) => {
+        const fake = fakeCodeMirror()
+        const Module = require('module')
+        const load = Module._load
+        const file = path.join(__dirname, '..', 'dist', 'contentScripts', 'inlineTagsEditor.js')
+        delete require.cache[require.resolve(file)]
+        const posted = []
+        const commands = {}
+        const added = []
+        Module._load = function(request){ return fake[request] || load.apply(this, arguments) }
+        try {
+            const script = require(file).default({ postMessage: async (message) => { posted.push(message); return message.type === 'settings' ? answer : undefined } })
+            script.plugin(Object.assign({
+                cm6: {}, editor: view, joplinExtensions: { noteIdFacet: {} },
+                addExtension: (extension) => added.push(extension),
+                registerCommand: (name, command) => { commands[name] = command },
+            }, control || {}))
+            await new Promise(resolve => setTimeout(resolve, 0))
+        } finally {
+            Module._load = load
+        }
+        return { fake, posted, commands, added }
+    }
+    const itagSettingsAnswer = () => {
+        const InlineTags = require('../src/core/inlineTags')
+        return { enabled: true, regex: InlineTags.DEFAULT_TAG_REGEX, exclude: InlineTags.DEFAULT_EXCLUDE_REGEX, css: InlineTags.cssFor(InlineTags.DEFAULT_COLOURS) }
+    }
+
+    await test('inline tags in notes: the editor script paints by the shared rules - kinds, the lowercased exclude, code skipped - and nothing on CodeMirror 5', () => itagRealTimers(async () => {
+        const view = fakeEditorView(itagBody, itagNoteID)
+        const mounted = await mountEditorScript(view, itagSettingsAnswer())
+        assert.deepStrictEqual(mounted.posted, [{ type: 'settings' }], 'the settings are asked for on mount')
+        assert.ok(view.elements['cockpit-inline-tags'].textContent.startsWith(itagSettingsAnswer().css), 'cssFor\'s sheet, in the style element of the editor\'s own document')
+        assert.strictEqual(mounted.fake.decorators.length, 1, 'one decorator, made when the answer landed')
+        const decorator = mounted.fake.decorators[0]
+        const paint = (label, at) => {
+            const added = []
+            decorator.decorate((from, to, mark) => added.push([from, to, mark.mark]), at, at + label.length, [label], view)
+            return added
+        }
+        assert.deepStrictEqual(paint('@Atendee', 40), [[40, 48, 'cockpit-itag cockpit-itag--at']])
+        assert.deepStrictEqual(paint('+AB', 6), [[6, 9, 'cockpit-itag cockpit-itag--plus']])
+        assert.deepStrictEqual(paint('//2026-11-30', 10), [[10, 22, 'cockpit-itag cockpit-itag--slash']])
+        assert.deepStrictEqual(paint('#123', 60), [], 'the owner\'s exclude pattern')
+        assert.deepStrictEqual(paint('#C0FF1E', 60), [], 'tested on the LOWERCASED tag, as the index does')
+        view.codeAt.add(70)
+        assert.deepStrictEqual(paint('#incode', 70), [], 'a tag inside a code node is left plain')
+        // The regex is the shared compile's, guarded against empty matches: a pattern that can match empty still finds its tags and ends.
+        const empty = await mountEditorScript(fakeEditorView('ab x', itagNoteID), Object.assign(itagSettingsAnswer(), { regex: 'x*' }))
+        const regexp = empty.fake.decorators[0].regexp
+        regexp.lastIndex = 0
+        assert.strictEqual(regexp.exec('ab x')[0], 'x', 'an empty match is stepped over, not returned')
+        assert.ok(regexp.flags.includes('g'), 'MatchDecorator needs the g flag')
+        // Switched off after startup: the compartment is emptied and no decorator is made.
+        const off = await mountEditorScript(fakeEditorView(itagBody, itagNoteID), { enabled: false })
+        assert.strictEqual(off.fake.decorators.length, 0)
+        // CodeMirror 5 (the legacy editor) has no cm6 member: nothing is added and no command exists.
+        const legacy = await mountEditorScript(fakeEditorView(itagBody, itagNoteID), itagSettingsAnswer(), { cm6: undefined })
+        assert.deepStrictEqual([legacy.added, Object.keys(legacy.commands), legacy.posted], [[], [], []])
+    }))
+
+    await test('inline tags in notes: cockpitSetLineBox changes the one box character in the open editor, finds a moved line, refuses another note or its stale text', () => itagRealTimers(async () => {
+        const view = fakeEditorView(itagBody, itagNoteID)
+        const mounted = await mountEditorScript(view, itagSettingsAnswer())
+        assert.deepStrictEqual(Object.keys(mounted.commands).sort(), ['cockpitInlineTagsRefresh', 'cockpitSetLineBox', 'cockpitShowLine'])
+        const set = mounted.commands.cockpitSetLineBox
+        const request = { noteId: itagNoteID, line: 1, text: itagTaskText, checked: true, requestId: 'r1' }
+        assert.deepStrictEqual(await set(request), { ok: true })
+        assert.deepStrictEqual(view.dispatched.filter(spec => spec.changes).map(spec => spec.changes), [{ from: itagLines[0].length + 1 + 3, to: itagLines[0].length + 1 + 4, insert: 'x' }],
+            'one transaction replacing exactly one character')
+        assert.ok(!view.dispatched.some(spec => spec.selection), 'the selection is left to CodeMirror to map')
+        assert.deepStrictEqual(mounted.posted.slice(-1), [{ type: 'lineBoxSet', requestId: 'r1', ok: true }], 'and the answer is also posted with the request id')
+        const before = view.dispatched.length
+        assert.deepStrictEqual(await set(request), { ok: true }, 'set, never toggle: asked again it is ok')
+        assert.strictEqual(view.dispatched.length, before, 'and changes nothing')
+        view.text = ['new', 'lines', ...itagLines].join('\n')
+        assert.deepStrictEqual(await set(Object.assign({}, request, { requestId: 'r2' })), { ok: true })
+        assert.deepStrictEqual(view.dispatched.slice(-1)[0].changes, { from: 'new\nlines\n'.length + itagLines[0].length + 1 + 3, to: 'new\nlines\n'.length + itagLines[0].length + 1 + 4, insert: 'x' },
+            'the line two below, found by its text')
+        const count = view.dispatched.length
+        assert.deepStrictEqual(await set(Object.assign({}, request, { text: 'not in the note' })), { ok: false, reason: 'line-changed' })
+        assert.deepStrictEqual(await set(Object.assign({}, request, { line: 4, text: 'Plain line #note' })), { ok: false, reason: 'line-changed' }, 'a line without a box')
+        view.noteId = '8b'.repeat(16)
+        const started = Date.now()
+        assert.deepStrictEqual(await set(request), { ok: false, reason: 'wrong-note' })
+        assert.ok(Date.now() - started >= 900 && Date.now() - started < 1500, 'after waiting about a second for the note, inside the host\'s 1.5 s')
+        view.noteId = itagNoteID
+        // Joplin names the next note before its text has loaded: an id that changed without the text marks the text as still to come.
+        const listener = mounted.fake.listeners[0]
+        listener({ startState: { facet: () => '8b'.repeat(16) }, state: { facet: () => itagNoteID }, docChanged: false })
+        assert.deepStrictEqual(await set(request), { ok: false, reason: 'wrong-note' }, 'never written into the previous note\'s text')
+        listener({ startState: { facet: () => itagNoteID }, state: { facet: () => itagNoteID }, docChanged: true })
+        assert.deepStrictEqual(await set(Object.assign({}, request, { checked: false })), { ok: true }, 'once the text has come, the tick goes in')
+        view.dom.isConnected = false
+        assert.deepStrictEqual(await set(request), { ok: false, reason: 'wrong-note' }, 'a destroyed editor stands aside')
+        assert.strictEqual(view.dispatched.length, count + 1, 'none of the refusals touched the text')
+    }))
+
+    await test('inline tags in notes: cockpitShowLine waits for the note, puts a collapsed cursor at the line start, centres and flashes it', () => itagRealTimers(async () => {
+        const view = fakeEditorView(itagBody, '8b'.repeat(16))
+        const mounted = await mountEditorScript(view, itagSettingsAnswer())
+        // The editor still shows the previous note; Joplin loads the clicked one a moment later.
+        setTimeout(() => { view.noteId = itagNoteID; view.text = ['moved', ...itagLines].join('\n') }, 250)
+        const answer = await mounted.commands.cockpitShowLine({ noteId: itagNoteID, line: 1, text: itagTaskText })
+        assert.deepStrictEqual(answer, { ok: true })
+        const jump = view.dispatched.find(spec => spec.selection)
+        const start = 'moved\n'.length + itagLines[0].length + 1
+        assert.deepStrictEqual(jump.selection, { anchor: start }, 'a collapsed cursor at the start of the (moved) line: no text is selected')
+        assert.deepStrictEqual(jump.effects, [{ scrollIntoView: start, y: 'center' }, { flash: start }])
+        assert.strictEqual(view.focused, 1)
+        assert.deepStrictEqual(await mounted.commands.cockpitShowLine({ noteId: itagNoteID, line: 1, text: 'gone' }), { ok: false, reason: 'line-changed' })
+        // The id of the clicked note with the previous note's text still in the editor: the jump waits for the text.
+        const listener = mounted.fake.listeners[0]
+        listener({ startState: { facet: () => '8b'.repeat(16) }, state: { facet: () => itagNoteID }, docChanged: false })
+        setTimeout(() => listener({ startState: { facet: () => itagNoteID }, state: { facet: () => itagNoteID }, docChanged: true }), 250)
+        const waited = Date.now()
+        assert.deepStrictEqual(await mounted.commands.cockpitShowLine({ noteId: itagNoteID, line: 1, text: itagTaskText }), { ok: true })
+        assert.ok(Date.now() - waited >= 200, 'not before the text came')
+        const started = Date.now()
+        assert.deepStrictEqual(await mounted.commands.cockpitShowLine({ noteId: '9c'.repeat(16), line: 1, text: itagTaskText }), { ok: false, reason: 'wrong-note' })
+        assert.ok(Date.now() - started >= 2900, 'it gives the editor up to 3 s to hold the note')
+    }))
+
     await test('sandbox proxy: no joplin.* member is ever read without being called in the same expression', () => {
         // THE golden rule, enforced over the whole source tree. `joplin` is sandboxProxy(wrappedTarget): its
         // handler.get pushes the property onto a SHARED __joplinNamespace array and only handler.apply pops one

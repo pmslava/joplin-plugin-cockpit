@@ -1,0 +1,395 @@
+/** README ******************************************************************************************************************************************
+ * Inline tags in the Markdown editor (2.12, brief section 10): the tags written inside note lines - +AB, //2026-11-30, @Atendee, #Project - are    *
+ * drawn as chips while the note is edited, by the very rules the index, the search and the panel use (src/core/inlineTags.js, bundled here), and   *
+ * the two editor halves of the panel's line actions live here: putting the cursor on a line (cockpitShowLine) and setting a line's box inside the  *
+ * open note (cockpitSetLineBox).                                                                                                                   *
+ *                                                                                                                                                  *
+ * WHAT IS HIGHLIGHTED, and why it agrees with the index: the tag pattern is compiled by compile() from the same two settings the host compiles,    *
+ * the exclude pattern is tested on the LOWERCASED tag as parseBody does, and a tag inside code (fenced, indented, inline), an HTML comment or the  *
+ * front matter is left plain. The editor knows those contexts from its own syntax tree (Lezer's FencedCode, CodeBlock, InlineCode, Comment,        *
+ * CommentBlock, and Joplin's FrontMatter nodes), which is what Inline Tag Navigator does too and what keeps a keystroke from re-reading the note.  *
+ *                                                                                                                                                  *
+ * WHAT IT COSTS: decorations are made for the visible ranges only (CodeMirror's MatchDecorator), rebuilt when the document or its syntax tree      *
+ * changes - typing the third backtick of a fence turns every line below into code - and otherwise patched as the view scrolls. Nothing at all runs *
+ * under CodeMirror 5 (the legacy editor), and every entry point is wrapped so that a failure here leaves the editor working, only without chips.   *
+ *                                                                                                                                                  *
+ * THE SETTINGS come from the host: the script asks once per editor mount ({ type: 'settings' }) and again when the host runs the command           *
+ * cockpitInlineTagsRefresh after one of the inline-tag settings changed, so a new colour or pattern reaches an open editor without a restart. The  *
+ * chip stylesheet is cssFor()'s, written into ONE <style id="cockpit-inline-tags"> of the editor's own document, so a note opened in its own       *
+ * window gets it too.                                                                                                                              *
+ *                                                                                                                                                  *
+ * THE EDITOR OUTLIVES NOTE SWITCHES: plugin() runs once per editor mount, not once per note, so the open note's id is always read from Joplin's    *
+ * noteIdFacet at the moment it matters (as src/contentScripts/titleBar.ts does), and a view whose DOM is detached (a destroyed editor after a      *
+ * Markdown -> Rich Text -> Markdown round trip) stands aside.                                                                                      *
+ *                                                                                                                                                  *
+ * Inline Tag Navigator (Copyright (c) 2024 Alon Diament, MIT License) is the model: its MatchDecorator plugin, its NonEmptyRegExp guard and its    *
+ * syntax-tree code check are ported below with that notice in their banners.                                                                       *
+ ***************************************************************************************************************************************************/
+
+/** Local typings ***********************************************************************************************************************************
+ * Cockpit's bundled api/types.ts predates the CodeMirror 6 editor typings, and Cockpit has no @codemirror dependency: the packages are reached     *
+ * with require() at runtime (webpack leaves those calls alone, see webpack.config.js) and are typed `any` here. These shapes describe exactly what *
+ * this script uses of Joplin's CodeMirrorControl.                                                                                                  *
+ ***************************************************************************************************************************************************/
+interface InlineTagsEditorContext {
+    postMessage: (message: any) => Promise<any>
+}
+interface InlineTagsEditorControl {
+    cm6?: any
+    editor?: any
+    joplinExtensions?: { noteIdFacet?: any }
+    addExtension?: (extension: any) => void
+    registerCommand?: (name: string, command: (...args: any[]) => any) => void
+}
+
+/** Imports ****************************************************************************************************************************************/
+const InlineTags = require("../core/inlineTags")
+
+/** Variable Setup *********************************************************************************************************************************/
+/** The one style element per document. Its id is the brief's, so a second editor in the same window rewrites the same element. */
+const STYLE_ELEMENT_ID = "cockpit-inline-tags"
+/** The line flashed after a jump: visible on any theme, and gone after FLASH_MS, so it never reads as a selection. */
+const FLASH_CSS = ".cockpit-itag-flash{background-color:rgba(255, 196, 0, 0.35);}"
+const FLASH_MS = 1000
+/** How long cockpitShowLine waits for the editor to hold the note the host just opened, how long cockpitSetLineBox waits (inside the host's 1.5 s),
+ * and how often both look. */
+const NOTE_WAIT_MS = 3000
+const TICK_WAIT_MS = 1000
+const NOTE_POLL_MS = 100
+/** One more scroll this long after a jump: Joplin may restore the note's own scroll position just after it loads the note. */
+const RESCROLL_MS = 400
+const KINDS = ["hash", "at", "plus", "slash", "other"]
+
+/** NonEmptyRegExp **********************************************************************************************************************************
+ * Ported from Inline Tag Navigator, Copyright (c) 2024 Alon Diament, MIT License (src/cm6tagStyle.ts, NonEmptyRegExp). MatchDecorator loops on     *
+ * `while (m = re.exec(text))` without moving lastIndex itself, so a user pattern that can match the empty string would spin that loop and freeze   *
+ * the editor on every keystroke. Stepping lastIndex past an empty match here makes the loop end for any pattern; compile() has already refused the *
+ * patterns that could backtrack without end.                                                                                                       *
+ ***************************************************************************************************************************************************/
+class NonEmptyRegExp extends RegExp {
+    exec(text: string): RegExpExecArray | null {
+        var match = super.exec(text)
+        while (match && match[0].length === 0){
+            if (match.index >= text.length) return null
+            this.lastIndex = match.index + 1
+            match = super.exec(text)
+        }
+        return match
+    }
+}
+
+/** isSkippedContext ********************************************************************************************************************************
+ * Ported from Inline Tag Navigator, Copyright (c) 2024 Alon Diament, MIT License (src/cm6tagStyle.ts, inCodeContext), widened by the 2.12 rules.   *
+ * A tag at this position is text, not a tag, when any node around it is code (every code node of Joplin's Markdown parser has "Code" in its name:  *
+ * FencedCode, CodeBlock for the indented form, InlineCode, CodeText, CodeMark, CodeInfo), an HTML comment (Comment, CommentBlock) or the front     *
+ * matter (Joplin's FrontMatter, FrontMatterContent, FrontMatterMarker). Matching on the name survives parser version changes.                      *
+ ***************************************************************************************************************************************************/
+function isSkippedContext(cmLanguage: any, state: any, position: number): boolean {
+    var node = cmLanguage.syntaxTree(state).resolveInner(position, 1)
+    while (node){
+        var name = String(node.name || "")
+        if (name.indexOf("Code") >= 0 || name.indexOf("Comment") >= 0 || name.indexOf("FrontMatter") >= 0) return true
+        node = node.parent
+    }
+    return false
+}
+
+/** highlighter *************************************************************************************************************************************
+ * Ported from Inline Tag Navigator, Copyright (c) 2024 Alon Diament, MIT License (src/cm6tagStyle.ts, markerPlugin and tagPlugin). The view plugin *
+ * that paints one chip per kept tag in the visible ranges. The match is the tag (the default pattern has no surrounding whitespace in it, and      *
+ * parseBody keeps the whole match as the tag, so the editor paints exactly what the index stores); its kind is kindOf() of the match. An empty     *
+ * syntax (the switch went off after startup, or the engine cannot run the pattern) paints nothing.                                                 *
+ *                                                                                                                                                  *
+ * The decorations are rebuilt rather than patched whenever the document or the syntax tree changed, since a code context can span lines and        *
+ * MatchDecorator's patch path rescans only the changed line; otherwise updateDeco keeps them right across scrolling.                               *
+ ***************************************************************************************************************************************************/
+function highlighter(cmView: any, cmLanguage: any, syntax: any){
+    if (!syntax || !syntax.tag) return []
+    var marks: any = {}
+    for (var kind of KINDS) marks[kind] = cmView.Decoration.mark({ class: "cockpit-itag cockpit-itag--" + kind })
+    var decorator = new cmView.MatchDecorator({
+        regexp: new NonEmptyRegExp(syntax.tag.source, syntax.tag.flags.indexOf("g") >= 0 ? syntax.tag.flags : syntax.tag.flags + "g"),
+        decorate: (add, from, _to, match, view) => {
+            try {
+                var label = match[0]
+                if (!label) return
+                if (syntax.exclude && syntax.exclude.test(label.toLowerCase())) return
+                if (isSkippedContext(cmLanguage, view.state, from)) return
+                add(from, from + label.length, marks[InlineTags.kindOf(label)] || marks["other"])
+            } catch (error) {
+                // One tag left plain is the whole cost of a failure here.
+            }
+        },
+    })
+    return cmView.ViewPlugin.fromClass(class {
+        decorations: any
+        constructor(view: any){
+            try {
+                this.decorations = decorator.createDeco(view)
+            } catch (error) {
+                this.decorations = cmView.Decoration.none
+            }
+        }
+        update(update: any){
+            try {
+                if (update.docChanged || cmLanguage.syntaxTree(update.startState) !== cmLanguage.syntaxTree(update.state)){
+                    this.decorations = decorator.createDeco(update.view)
+                } else {
+                    this.decorations = decorator.updateDeco(update, this.decorations)
+                }
+            } catch (error) {
+                this.decorations = cmView.Decoration.none
+            }
+        }
+    }, { decorations: (value: any) => value.decorations })
+}
+
+/** flashExtension **********************************************************************************************************************************
+ * The line decoration a jump shows for about a second: one StateEffect carrying a line start (or null to clear) and one StateField holding the     *
+ * decoration, mapped through edits so a keystroke during the flash does not leave it on the wrong line. It lives outside the settings              *
+ * compartment, so a refresh never drops a flash in progress.                                                                                       *
+ ***************************************************************************************************************************************************/
+function flashExtension(cmView: any, cmState: any){
+    var effect = cmState.StateEffect.define()
+    var lineMark = cmView.Decoration.line({ class: "cockpit-itag-flash" })
+    var field = cmState.StateField.define({
+        create: () => cmView.Decoration.none,
+        update: (value: any, transaction: any) => {
+            var next = value.map(transaction.changes)
+            for (var each of transaction.effects){
+                if (each.is(effect)) next = each.value === null ? cmView.Decoration.none : cmView.Decoration.set([lineMark.range(each.value)])
+            }
+            return next
+        },
+        provide: (self: any) => cmView.EditorView.decorations.from(self),
+    })
+    return { effect, field }
+}
+
+/** applyStyle **************************************************************************************************************************************
+ * Writes the chip stylesheet (cssFor's text, from the host) and the flash rule into the editor document's one style element, replacing what was    *
+ * there. The document is the editor's own: a note opened in its own window is a separate document sharing this script's JS context.                *
+ ***************************************************************************************************************************************************/
+function applyStyle(view: any, css: string){
+    var doc = (view.dom && view.dom.ownerDocument) || document
+    var element = doc.getElementById(STYLE_ELEMENT_ID)
+    if (!element){
+        element = doc.createElement("style")
+        element.id = STYLE_ELEMENT_ID
+        doc.head.appendChild(element)
+    }
+    element.textContent = String(css || "") + FLASH_CSS
+}
+
+/** wantedLine **************************************************************************************************************************************
+ * Which line of the editor's document a request means: the line `locate` finds for the request's text (the line itself, or the nearest one that    *
+ * reads the same, when lines were added or removed above it), or, when the host knows no text, the line number itself while it exists. -1 means    *
+ * the line is not there, and then nothing is done.                                                                                                 *
+ ***************************************************************************************************************************************************/
+function wantedLine(lines: string[], request: any): number {
+    var line = Math.floor(Number(request.line))
+    if (typeof request.text === "string") return InlineTags.locate(lines, Number.isFinite(line) ? line : 0, request.text)
+    return Number.isFinite(line) && line >= 0 && line < lines.length ? line : -1
+}
+
+/** The plugin entry point: Joplin calls the default export with the context, then calls plugin() once per editor MOUNT. */
+export default (context: InlineTagsEditorContext) => ({
+    plugin: (editorControl: InlineTagsEditorControl) => {
+        try {
+            mount(context, editorControl)
+        } catch (error) {
+            console.warn("Cockpit: the inline tag highlighting could not start in this editor", error)
+        }
+    },
+})
+
+/** mount *******************************************************************************************************************************************
+ * One editor mount: the extensions, the three commands, and the first settings request. CodeMirror 5 has no cm6 member and gets nothing at all.    *
+ *                                                                                                                                                  *
+ * The settings arrive over postMessage, so the highlighter goes into a Compartment that starts empty and is reconfigured when the answer lands;    *
+ * the refresh command asks again and reconfigures the same compartment. An answer that arrives after the editor was destroyed is dropped.          *
+ ***************************************************************************************************************************************************/
+function mount(context: InlineTagsEditorContext, editorControl: InlineTagsEditorControl){
+    if (!editorControl || !editorControl.cm6 || !editorControl.editor) return
+    if (typeof editorControl.addExtension !== "function" || typeof editorControl.registerCommand !== "function") return
+    var view = editorControl.editor
+    var cmView = require("@codemirror/view")
+    var cmState = require("@codemirror/state")
+    var cmLanguage = require("@codemirror/language")
+    var compartment = new cmState.Compartment()
+    var flash = flashExtension(cmView, cmState)
+    var noteIdFacet = editorControl.joplinExtensions ? editorControl.joplinExtensions.noteIdFacet : null
+    var noteIdOf = (state: any) => {
+        if (!noteIdFacet || !state) return ""
+        try {
+            var id = state.facet(noteIdFacet)
+            return typeof id === "string" ? id : ""
+        } catch (error) {
+            return ""
+        }
+    }
+    // Joplin can name the next note before its text is there: the editor takes the selected note's id at once and the body once the note has
+    // loaded, so for a moment the id is the new note's and the text the old one's (seen in the e2e run: the jump looked for the line in the
+    // previous note). An id that changed without the text changing marks the body as still to come, until the next change of the text.
+    var bodyPending = false
+    var watchNoteSwitch = cmView.EditorView.updateListener.of((update: any) => {
+        try {
+            if (noteIdOf(update.startState) !== noteIdOf(update.state)) bodyPending = !update.docChanged
+            else if (update.docChanged) bodyPending = false
+        } catch (error) {
+            bodyPending = false
+        }
+    })
+    editorControl.addExtension([compartment.of([]), flash.field, watchNoteSwitch])
+
+    var connected = () => !!(view.dom && view.dom.isConnected)
+    // The note this editor holds, text included: its id once the text has followed the id, "" while it has not.
+    var currentNoteId = () => bodyPending ? "" : noteIdOf(view.state)
+
+    var applySettings = (answer: any) => {
+        if (!connected()) return
+        var on = !!(answer && answer.enabled)
+        var syntax = on ? InlineTags.compile({ tagRegex: answer.regex, excludeRegex: answer.exclude }) : null
+        applyStyle(view, on ? answer.css : "")
+        view.dispatch({ effects: compartment.reconfigure(highlighter(cmView, cmLanguage, syntax)) })
+    }
+    var refresh = () => Promise.resolve(context.postMessage({ type: "settings" }))
+        .then((answer: any) => {
+            try {
+                applySettings(answer)
+            } catch (error) {
+                console.warn("Cockpit: the inline tag settings could not be applied to the editor", error)
+            }
+        })
+        .catch((error: any) => console.warn("Cockpit: the inline tag settings could not be read", error))
+
+    editorControl.registerCommand("cockpitInlineTagsRefresh", () => {
+        refresh()
+        return { ok: true }
+    })
+    editorControl.registerCommand("cockpitShowLine", (request: any) => showLine(view, cmView, flash, connected, currentNoteId, request))
+    editorControl.registerCommand("cockpitSetLineBox", (request: any) => setLineBox(context, view, connected, currentNoteId, request))
+    refresh()
+}
+
+/** showLine ****************************************************************************************************************************************
+ * The command behind a click on an inline line in the panel (brief section 9, "Click"): the host has just opened the note, so this waits - its own *
+ * short retry, NOTE_WAIT_MS at most, never a fixed sleep - until the editor holds that note, its text included (see bodyPending in mount), finds   *
+ * the line with locate, puts the cursor at its start, scrolls it to the middle and flashes it. The cursor is collapsed: the text is never          *
+ * selected, so a stray key cannot replace the line.                                                                                                *
+ *                                                                                                                                                  *
+ * Answers { ok: true }, or { ok: false, reason } with 'wrong-note' (the editor never held the note in time), 'line-changed' (the line is not in    *
+ * the note any more) or 'failed'; the host retries on the first and gives up on the second.                                                        *
+ ***************************************************************************************************************************************************/
+function showLine(view: any, cmView: any, flash: any, connected: () => boolean, currentNoteId: () => string, request: any): Promise<any> {
+    var wanted = request && typeof request === "object" ? request : {}
+    var noteId = String(wanted.noteId || "")
+    var started = Date.now()
+    return new Promise((resolve) => {
+        var attempt = () => {
+            try {
+                if (!connected()) return resolve({ ok: false, reason: "wrong-note" })
+                if (!noteId || currentNoteId() !== noteId){
+                    if (Date.now() - started >= NOTE_WAIT_MS) return resolve({ ok: false, reason: "wrong-note" })
+                    return setTimeout(attempt, NOTE_POLL_MS)
+                }
+                var index = wantedLine(view.state.doc.toJSON(), wanted)
+                if (index < 0) return resolve({ ok: false, reason: "line-changed" })
+                var start = view.state.doc.line(index + 1).from
+                view.dispatch({
+                    selection: { anchor: start },
+                    effects: [cmView.EditorView.scrollIntoView(start, { y: "center" }), flash.effect.of(start)],
+                })
+                view.focus()
+                // Joplin restores a note's last scroll position just after loading it, which can land after this jump: once more, only while the
+                // cursor is still where the jump put it (the user has not moved on), and without touching the selection.
+                setTimeout(() => {
+                    try {
+                        if (connected() && view.state.selection.main.head === start){
+                            view.dispatch({ effects: cmView.EditorView.scrollIntoView(start, { y: "center" }) })
+                        }
+                    } catch (error) {
+                        // The jump itself has happened; a second scroll is only a courtesy.
+                    }
+                }, RESCROLL_MS)
+                setTimeout(() => {
+                    try {
+                        if (connected()) view.dispatch({ effects: flash.effect.of(null) })
+                    } catch (error) {
+                        // A destroyed editor has no flash left to clear.
+                    }
+                }, FLASH_MS)
+                resolve({ ok: true })
+            } catch (error) {
+                console.warn("Cockpit: could not show the inline tag line", error)
+                resolve({ ok: false, reason: "failed" })
+            }
+        }
+        attempt()
+    })
+}
+
+/** setLineBox **************************************************************************************************************************************
+ * The command behind a tick in the panel while the note is open in this editor (brief section 9, "Tick", step 1). It SETS the box to the state     *
+ * asked for - never toggles - so a repeated click is harmless: the line is found with locate (it may have moved), setBox gives the line with the   *
+ * one box character changed, and exactly that one character is replaced in a transaction. Undo works, the user's unsaved typing elsewhere in the   *
+ * note is untouched, the selection is mapped through the change, and Joplin saves the note as for any edit. A line already in that state is left   *
+ * as it is and answered ok.                                                                                                                        *
+ *                                                                                                                                                  *
+ * The host asks only while the note is the selected one, but the editor may still be loading its text (bodyPending in mount): the script waits     *
+ * up to TICK_WAIT_MS for it, inside the host's own 1.5 s, and never writes into a text that is not the note's.                                     *
+ *                                                                                                                                                  *
+ * The answer goes back twice: as the command's return value and as a message { type: 'lineBoxSet', requestId, ok, reason }, which the host awaits  *
+ * whichever way Joplin hands values back. Reasons: 'wrong-note' (this editor does not hold the note), 'line-changed' (the line, or its box, is     *
+ * gone from the text this editor holds), 'failed'.                                                                                                 *
+ ***************************************************************************************************************************************************/
+function setLineBox(context: InlineTagsEditorContext, view: any, connected: () => boolean, currentNoteId: () => string, request: any): Promise<any> {
+    var wanted = request && typeof request === "object" ? request : {}
+    var answer = (ok: boolean, reason?: string) => {
+        var result = reason ? { ok, reason } : { ok }
+        Promise.resolve(context.postMessage(Object.assign({ type: "lineBoxSet", requestId: wanted.requestId }, result)))
+            .catch((error: any) => console.warn("Cockpit: the inline tag tick could not be reported to the plugin", error))
+        return result
+    }
+    var noteId = String(wanted.noteId || "")
+    var started = Date.now()
+    return new Promise((resolve) => {
+        var attempt = () => {
+            try {
+                if (!connected() || !noteId) return resolve(answer(false, "wrong-note"))
+                if (currentNoteId() !== noteId){
+                    if (Date.now() - started >= TICK_WAIT_MS) return resolve(answer(false, "wrong-note"))
+                    return setTimeout(attempt, NOTE_POLL_MS)
+                }
+                resolve(changeBox(view, wanted, answer))
+            } catch (error) {
+                console.warn("Cockpit: could not set the inline tag line's box", error)
+                resolve(answer(false, "failed"))
+            }
+        }
+        attempt()
+    })
+}
+
+// The change itself, once the editor holds the note: locate, setBox, one character in one transaction.
+function changeBox(view: any, wanted: any, answer: (ok: boolean, reason?: string) => any){
+    try {
+        if (typeof wanted.text !== "string") return answer(false, "line-changed")
+        var lines = view.state.doc.toJSON()
+        var index = wantedLine(lines, wanted)
+        if (index < 0) return answer(false, "line-changed")
+        var before = lines[index]
+        var after = InlineTags.setBox(before, !!wanted.checked)
+        if (after === null) return answer(false, "line-changed")
+        if (after !== before){
+            var at = 0
+            while (at < before.length && before.charAt(at) === after.charAt(at)) at++
+            var start = view.state.doc.line(index + 1).from
+            view.dispatch({ changes: { from: start + at, to: start + at + 1, insert: after.charAt(at) } })
+        }
+        return answer(true)
+    } catch (error) {
+        console.warn("Cockpit: could not set the inline tag line's box", error)
+        return answer(false, "failed")
+    }
+}

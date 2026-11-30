@@ -223,6 +223,18 @@ const extraScriptConfig = { ...baseConfig, resolve: {
 	extensions: ['.js', '.tsx', '.ts', '.json'],
 } };
 
+// Cockpit 2.12 (inline tags): the CodeMirror 6 packages a content script reaches with require() at RUNTIME. Joplin hands an
+// editor content script its own instances of these (they must be the editor's very instances, or a Compartment or a
+// StateField made here would be foreign to the editor's state), and Cockpit does not depend on them at all, so webpack
+// must leave each require() as it is instead of trying to bundle a package that is not installed. Only the scripts listed
+// below get the externals, so the title-bar script and the main bundle build exactly as before.
+const codeMirrorExternals = {
+	'@codemirror/view': { commonjs: '@codemirror/view' },
+	'@codemirror/state': { commonjs: '@codemirror/state' },
+	'@codemirror/language': { commonjs: '@codemirror/language' },
+};
+const scriptsWithCodeMirrorExternals = ['contentScripts/inlineTagsEditor.ts'];
+
 const createArchiveConfig = {
 	stats: 'errors-only',
 	entry: './dist/index.js',
@@ -269,7 +281,8 @@ function buildExtraScriptConfigs(userConfig) {
 
 	for (const scriptName of userConfig.extraScripts) {
 		const scriptPaths = resolveExtraScriptPath(scriptName);
-		output.push({ ...extraScriptConfig, entry: scriptPaths.entry,
+		const externals = scriptsWithCodeMirrorExternals.includes(scriptName) ? { externalsType: 'commonjs', externals: codeMirrorExternals } : {};
+		output.push({ ...extraScriptConfig, ...externals, entry: scriptPaths.entry,
 			output: scriptPaths.output });
 	}
 
