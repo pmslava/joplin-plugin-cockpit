@@ -1,5 +1,7 @@
 import { test, expect, Page, Frame } from '@playwright/test';
 import * as http from 'http';
+import * as fs from 'fs';
+import * as path from 'path';
 import { launchJoplin, closeJoplin, createProfile as createJoplinProfile, JoplinInstance } from './launch';
 import { callPluginCommand, createNotebook, setCockpitCheckboxes, setCockpitTextSetting } from './helpers';
 
@@ -363,5 +365,202 @@ test.describe('Inline tags in notes (highlighting, open at the line, tick in the
     expect(saved).toContain('@Check');
     expect(saved).toContain('+Plus');
     await callPluginCommand(win, 'toggleEditors');
+  });
+});
+
+/**
+ * The owner's report on the 2.12 build, as a permanent case: after a jump on a long note in the editor-only layout, with the markup rendered in
+ * the editor, "all note jumps up and down very fast"; and his grammar checker Harper "destroys CSS of the inline tag" (+CE drawn as "+" and "CE",
+ * two boxes). The note is generated in his note's shape (206,000 characters, 1,515 lines, long list items with a bold lead-in, tables, links,
+ * Cyrillic and Latin) and the editor settings are his. The jump must settle: the scroller's scrollTop is sampled every 50 ms for six seconds after
+ * the command answered and must not move after the first second. Harper is loaded from the owner's own plugins folder when it is there (this
+ * machine); elsewhere that case is skipped, as the package is his and not in the repository.
+ */
+test.describe('Inline tags in notes: the jump settles on a long note, a chip stays whole under Harper', () => {
+  let joplin: JoplinInstance;
+  const stamp = Date.now();
+  const book = `Inline long ${stamp}`;
+  const API_TOKEN = `cockpit-e2e-itags-long-${stamp}`;
+  // Off every other spec's port, and off this file's first block (41243).
+  const API_PORT = 41245;
+  const HARPER_JPL = '/home/mrsir/.config/joplin-desktop/plugins/io.github.pmslava.harper.jpl';
+  const harper = fs.existsSync(HARPER_JPL);
+  const ids: Record<string, string> = {};
+  const HARPER_BODY = ['Some text here.', '', '- [ ] +CE #Read @Slava Pro Git', '', 'More text.'].join('\n');
+
+  function longNote(): { body: string; target: number; text: string } {
+    const words = ['налоги', 'Serbia', 'access', 'договор', 'report', 'Telegram', 'read-only', 'счёт', 'bank', 'notary', 'документы', 'review'];
+    const sentence = (seed: number, len: number) => {
+      let out = '';
+      for (let i = seed; out.length < len; i += 3) out += words[i % words.length] + (i % 7 === 0 ? ', ' : ' ');
+      return out.trim();
+    };
+    const lines: string[] = [];
+    let target = -1;
+    let text = '';
+    for (let i = 0; lines.length < 1515; i++) {
+      const kind = i % 10;
+      if (kind === 0) lines.push(`## Section ${i} ${sentence(i, 30)}`);
+      else if (kind === 4) lines.push('', '| Column A | Column B | Column C |', '|---|---|---|', `| ${sentence(i, 120)} | ${sentence(i + 1, 140)} | [link](https://example.com/${i}) |`, '');
+      else if (kind === 7) lines.push(`Paragraph ${sentence(i, 180)} [a link](https://example.org/${i}) ${sentence(i + 9, 90)}`);
+      else lines.push(`- **${sentence(i, 25)}.** ${sentence(i + 1, 80 + (i * 37) % 380)} [ref](https://example.net/${i})`);
+      if (target < 0 && lines.length > 1300) {
+        text = `**Telegram access was read-only.** @serbia_nalogi ${sentence(i, 300)}`;
+        lines.push(`- ${text}`);
+        target = lines.length - 1;
+      }
+    }
+    let body = lines.join('\n');
+    while (body.length < 206000) body += '\n' + `- **More.** ${sentence(body.length, 200)}`;
+    return { body, target, text };
+  }
+  const note = longNote();
+
+  function apiJson(method: string, urlPath: string, body?: unknown): Promise<any> {
+    return new Promise((resolve, reject) => {
+      const payload = body === undefined ? undefined : JSON.stringify(body);
+      const request = http.request(
+        {
+          host: '127.0.0.1',
+          port: API_PORT,
+          method,
+          path: urlPath + (urlPath.includes('?') ? '&' : '?') + `token=${API_TOKEN}`,
+          headers: payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {},
+        },
+        (response) => {
+          let text = '';
+          response.on('data', (chunk) => (text += chunk));
+          response.on('end', () => {
+            if ((response.statusCode || 0) > 299) reject(new Error(`${method} ${urlPath} refused: ${response.statusCode} ${text.slice(0, 300)}`));
+            else {
+              try {
+                resolve(JSON.parse(text));
+              } catch {
+                resolve(text);
+              }
+            }
+          });
+        }
+      );
+      request.on('error', reject);
+      if (payload) request.write(payload);
+      request.end();
+    });
+  }
+
+  test.beforeAll(async () => {
+    test.setTimeout(480_000);
+    // His editor settings: the editor alone, the markup rendered in it, the active line highlighted, images rendered, spell check, 17 px.
+    const profileDir = createJoplinProfile(true, {
+      'clipperServer.autoStart': true,
+      'api.token': API_TOKEN,
+      'api.port': API_PORT,
+      'editor.codeView': true,
+      noteVisiblePanes: ['editor'],
+      richTextBannerDismissed: true,
+      'editor.inlineRendering': true,
+      'editor.highlightActiveLine': true,
+      'editor.imageRendering': true,
+      'editor.spellcheckBeta': true,
+      'style.editor.fontSize': 17,
+    });
+    joplin = await launchJoplin({ profileDir, envDev: true });
+    await createNotebook(joplin.win, book);
+    await setCockpitCheckboxes(joplin.win, { 'Inline tags': true });
+    await closeJoplin(joplin, { keepProfile: true });
+    // Harper from the second launch on, beside Cockpit as the owner runs it.
+    if (harper) {
+      fs.mkdirSync(path.join(profileDir, 'plugins'), { recursive: true });
+      fs.copyFileSync(HARPER_JPL, path.join(profileDir, 'plugins', path.basename(HARPER_JPL)));
+    }
+    joplin = await launchJoplin({ profileDir, envDev: true });
+    for (let attempt = 0; attempt < 60; attempt++) {
+      try {
+        await apiJson('GET', '/ping');
+        break;
+      } catch {
+        await joplin.win.waitForTimeout(1000);
+      }
+    }
+    await expect
+      .poll(
+        async () =>
+          joplin.win.evaluate(() => !!(window as any).joplin?.commandService?.commandByName('cockpit.debugOpenInlineLine', { mustExist: false })),
+        { timeout: 120_000 }
+      )
+      .toBe(true);
+    const folders = await apiJson('GET', '/folders?limit=100');
+    const folder = (folders.items || []).find((each: any) => each.title === book);
+    ids.long = (await apiJson('POST', '/notes', { title: `Long ${stamp}`, body: note.body, parent_id: folder.id })).id;
+    ids.short = (await apiJson('POST', '/notes', { title: `Short ${stamp}`, body: 'A short note.', parent_id: folder.id })).id;
+    ids.harper = (await apiJson('POST', '/notes', { title: `Harper ${stamp}`, body: HARPER_BODY, parent_id: folder.id })).id;
+  });
+
+  test.afterAll(async () => {
+    if (joplin) await closeJoplin(joplin);
+  });
+
+  test('a jump to a far line of a 206,000-character note settles: one scroll, nothing after the first second', async () => {
+    const { win } = joplin;
+    const lineText = require('../src/core/inlineTags').displayText('- ' + note.text);
+    for (const [label, text] of [['by its text', lineText], ['by its number', undefined]] as const) {
+      await callPluginCommand(win, 'openNote', ids.short);
+      await expect
+        .poll(async () => win.evaluate(() => (document.querySelector('.cm-editor .cm-content') as any)?.cmView?.rootView?.view?.state.doc.toString()), {
+          timeout: 30_000,
+        })
+        .toBe('A short note.');
+      const result = await callPluginCommand(win, 'cockpit.debugOpenInlineLine', ids.long, note.target, text);
+      expect(result, label).toEqual({ ok: true, via: 'editor' });
+      const samples = (await win.evaluate(async () => {
+        const out: number[][] = [];
+        const started = performance.now();
+        await new Promise<void>((resolve) => {
+          const timer = setInterval(() => {
+            const scroller = document.querySelector('.cm-editor .cm-scroller') as HTMLElement;
+            const view = (document.querySelector('.cm-editor .cm-content') as any).cmView.rootView.view;
+            out.push([performance.now() - started, scroller.scrollTop, view.state.doc.lineAt(view.state.selection.main.head).number]);
+            if (performance.now() - started > 6000) {
+              clearInterval(timer);
+              resolve();
+            }
+          }, 50);
+        });
+        return out;
+      })) as number[][];
+      const settled = samples.filter((sample) => sample[0] > 1000);
+      const moves = settled.filter((sample, index) => index > 0 && sample[1] !== settled[index - 1][1]);
+      expect(moves, `${label}: the scroller moved after the first second: ${JSON.stringify(moves.slice(0, 10))}`).toEqual([]);
+      expect(samples[samples.length - 1][2], `${label}: the cursor is on the line`).toBe(note.target + 1);
+      // Near the line: the cursor is inside the visible part of the scroller.
+      const visible = await win.evaluate(() => {
+        const view = (document.querySelector('.cm-editor .cm-content') as any).cmView.rootView.view;
+        const box = view.scrollDOM.getBoundingClientRect();
+        const coords = view.coordsAtPos(view.state.selection.main.head);
+        return !!coords && coords.top >= box.top && coords.bottom <= box.bottom;
+      });
+      expect(visible, `${label}: the line is on screen`).toBe(true);
+    }
+  });
+
+  test('a chip stays one box when Harper marks a word inside it', async () => {
+    test.skip(!harper, "Harper's package is the owner's; it is not on this machine");
+    const { win } = joplin;
+    await callPluginCommand(win, 'openNote', ids.harper);
+    // Harper's underline lands inside a chip once it has checked the note.
+    await expect
+      .poll(async () => win.evaluate(() => document.querySelectorAll('.cm-editor .cockpit-itag .cm-lintRange').length), { timeout: 60_000 })
+      .toBeGreaterThan(0);
+    const chips = await win.evaluate(() =>
+      Array.from(document.querySelectorAll('.cm-editor .cockpit-itag')).map((chip) => [
+        chip.textContent,
+        !!chip.querySelector('.cm-lintRange'),
+        !!chip.closest('.cm-lintRange'),
+      ])
+    );
+    // Each tag is exactly one chip element, and Harper's marks sit inside chips, never around a piece of one.
+    expect(chips.map((chip) => chip[0])).toEqual(['+CE', '#Read', '@Slava']);
+    expect(chips.filter((chip) => chip[2])).toEqual([]);
+    expect(chips.some((chip) => chip[1])).toBe(true);
   });
 });

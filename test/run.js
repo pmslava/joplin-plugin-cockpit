@@ -9536,7 +9536,7 @@ async function main() {
     // The editor script, mounted on a stand-in for @codemirror/view, /state and /language (which Joplin hands the script at runtime and the repo
     // does not install): each stand-in records what the script built, and the view applies changes and selections to a plain text.
     const fakeCodeMirror = () => {
-        const fake = { decorators: [], listeners: [] }
+        const fake = { decorators: [], listeners: [], fields: [] }
         const none = { none: true, map(){ return this } }
         fake['@codemirror/view'] = {
             Decoration: { none, mark: (spec) => ({ mark: spec.class }), line: (spec) => ({ line: spec.class, range: (at) => ({ line: spec.class, at }) }), set: (ranges) => ({ ranges, map(){ return this } }) },
@@ -9551,7 +9551,8 @@ async function main() {
         fake['@codemirror/state'] = {
             Compartment: class { of(extension){ return { compartmentOf: extension } } reconfigure(extension){ return { reconfigure: extension } } },
             StateEffect: { define: () => ({ of: (value) => ({ flash: value }) }) },
-            StateField: { define: (spec) => ({ field: spec }) },
+            StateField: { define: (spec) => { fake.fields.push(spec); return { field: spec } } },
+            Prec: { lowest: (extension) => ({ precLowest: extension }) },
         }
         fake['@codemirror/language'] = { syntaxTree: (state) => state.tree }
         return fake
@@ -10002,6 +10003,82 @@ async function main() {
         values.inlineTagRegex = '(?<=^|\\s)%[a-c]+'
         render()
         assert.ok(clockReads[20] > 0, 'a changed pattern is compiled again')
+    }))
+
+    // The owner's report on the 2.12 build: after a jump the long note "jumps up and down very fast", and Harper's mark on "CE" cut the chip +CE
+    // in two. The jump now scrolls once and leaves nothing behind; the chip is drawn outside every other plugin's mark.
+    await test('inline tags in notes: a jump is one dispatch - no second scroll, no timer clearing the flash; the flash goes with the next move', () => itagRealTimers(async () => {
+        const view = fakeEditorView(itagBody, itagNoteID)
+        const mounted = await mountEditorScript(view, itagSettingsAnswer())
+        const before = view.dispatched.length
+        assert.deepStrictEqual(await mounted.commands.cockpitShowLine({ noteId: itagNoteID, line: 1, text: itagTaskText }), { ok: true })
+        await new Promise(resolve => setTimeout(resolve, 1600))
+        assert.strictEqual(view.dispatched.length - before, 1, 'one transaction: the cursor, the scroll and the flash together, and nothing after it')
+        // The flash field: set by its effect, kept by a transaction that neither moves the cursor nor edits, dropped by one that does.
+        const field = mounted.fake.fields.find(spec => spec.provide)
+        const flashEffect = view.dispatched[before].effects[1]
+        const flashed = field.update('none', { selection: { anchor: 9 }, docChanged: false, effects: [{ is: () => true, value: 9 }] })
+        assert.notStrictEqual(flashed, 'none', 'the jump\'s own transaction sets it')
+        assert.strictEqual(field.update(flashed, { selection: undefined, docChanged: false, effects: [] }), flashed, 'a scroll or a re-measure keeps it')
+        assert.strictEqual(field.update(flashed, { selection: { anchor: 3 }, docChanged: false, effects: [] }).none, true, 'the next move of the cursor drops it')
+        assert.strictEqual(field.update(flashed, { selection: undefined, docChanged: true, effects: [] }).none, true, 'and so does an edit')
+        assert.ok(flashEffect && flashEffect.flash === itagLines[0].length + 1)
+        assert.ok(/@keyframes cockpit-itag-flash/.test(view.elements['cockpit-inline-tags'].textContent), 'the fade is CSS, not a timer')
+    }))
+
+    await test('inline tags in notes: after a jump, a restore of the old scroll position by Joplin is answered once, never the jump\'s own scroll', () => itagRealTimers(async () => {
+        const view = fakeEditorView(itagBody, itagNoteID)
+        const listeners = []
+        let lineVisible = true
+        view.scrollDOM = {
+            addEventListener: (type, listener) => { if (type === 'scroll') listeners.push(listener) },
+            removeEventListener: (type, listener) => { const at = listeners.indexOf(listener); if (at >= 0) listeners.splice(at, 1) },
+            getBoundingClientRect: () => ({ top: 0, bottom: 500 }),
+        }
+        view.coordsAtPos = () => (lineVisible ? { top: 200, bottom: 220 } : { top: 900, bottom: 920 })
+        const mounted = await mountEditorScript(view, itagSettingsAnswer())
+        const before = view.dispatched.length
+        assert.deepStrictEqual(await mounted.commands.cockpitShowLine({ noteId: itagNoteID, line: 1, text: itagTaskText }), { ok: true })
+        assert.strictEqual(listeners.length, 1, 'one scroll listener for the restore window')
+        listeners[0]()
+        assert.strictEqual(view.dispatched.length - before, 1, 'the jump\'s own scroll keeps the line in view: nothing is answered')
+        lineVisible = false
+        listeners[0]()
+        assert.strictEqual(view.dispatched.length - before, 2, 'a restore that takes the line away gets one scrollIntoView')
+        assert.deepStrictEqual(view.dispatched[view.dispatched.length - 1], { effects: { scrollIntoView: itagLines[0].length + 1, y: 'center' } })
+        assert.strictEqual(listeners.length, 0, 'and the listener is gone: it never repeats')
+        // A cursor the user moved ends the window without a dispatch.
+        const other = fakeEditorView(itagBody, itagNoteID)
+        const otherListeners = []
+        other.scrollDOM = Object.assign({}, view.scrollDOM, {
+            addEventListener: (type, listener) => otherListeners.push(listener),
+            removeEventListener: () => otherListeners.pop(),
+        })
+        other.coordsAtPos = () => ({ top: 900, bottom: 920 })
+        const otherMounted = await mountEditorScript(other, itagSettingsAnswer())
+        await otherMounted.commands.cockpitShowLine({ noteId: itagNoteID, line: 1, text: itagTaskText })
+        const count = other.dispatched.length
+        other.head = 0
+        otherListeners[0]()
+        assert.strictEqual(other.dispatched.length, count, 'the user moved on: no scroll back')
+    }))
+
+    await test('inline tags in notes: the host stops asking for the jump at the script\'s first answer, whatever it says', () => itagRealTimers(async () => {
+        for (const reason of ['wrong-note', 'failed', 'line-changed']){
+            const state = await itagEditorRun(async (request) => request.name === 'cockpitShowLine' ? { ok: false, reason } : undefined)
+            assert.deepStrictEqual(await itagCommand(state, itagOpenCommand)(itagNoteID, 1), { ok: true, via: 'open', reason })
+            assert.strictEqual(state.editorSeen.filter(each => each.name === 'cockpitShowLine').length, 1, `${reason}: asked once`)
+        }
+    }))
+
+    await test('inline tags in notes: the chips sit at the lowest precedence, outside other plugins\' marks, and a forced split reads as one box', () => itagRealTimers(async () => {
+        const view = fakeEditorView(itagBody, itagNoteID)
+        await mountEditorScript(view, itagSettingsAnswer())
+        const reconfigure = view.dispatched.find(spec => spec.effects && spec.effects.reconfigure)
+        assert.ok(reconfigure.effects.reconfigure.precLowest && reconfigure.effects.reconfigure.precLowest.viewPlugin, 'the highlighter is wrapped in Prec.lowest')
+        const css = view.elements['cockpit-inline-tags'].textContent
+        assert.ok(css.includes('.cm-editor .cockpit-itag + span:not(.cockpit-itag) > .cockpit-itag:first-child'), 'the second piece of a split loses its inner edge')
+        assert.ok(css.includes('.cm-editor .cockpit-itag:has(+ span:not(.cockpit-itag) > .cockpit-itag:first-child)'), 'and the first piece its inner edge')
     }))
 
     await test('sandbox proxy: no joplin.* member is ever read without being called in the same expression', () => {

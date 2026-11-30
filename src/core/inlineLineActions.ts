@@ -81,9 +81,10 @@ export function receiveLineBoxAnswer(message: any){
 /** openInlineLine **********************************************************************************************************************************
  * A click on an inline line (brief section 9, "Click"): the note is opened as a row click opens it, then, on desktop in the Markdown editor, the   *
  * content script puts the cursor at the start of the line, centred and flashed. Opening comes first and alone decides ok: the jump is a courtesy   *
- * that is skipped on mobile and in the Rich Text editor (decision 9). While no editor answers - none mounted yet, or one still showing the         *
- * previous note - the jump is asked again every OPEN_RETRY_MS until OPEN_BUDGET_MS; a line that is not in the note any more ends the retries at    *
- * once. `reason` on an open without the jump says why: 'no-editor-route', 'rich-text', 'line-changed', 'wrong-note', 'no-editor'.                  *
+ * that is skipped on mobile and in the Rich Text editor (decision 9). Only while NO editor answers - none mounted yet, the command not registered  *
+ * in it yet - is the jump asked again, every OPEN_RETRY_MS until OPEN_BUDGET_MS. The first answer of the script ends it, whatever it says: the     *
+ * script itself waits for the editor to hold the note, and a jump asked twice is a note scrolled twice. `reason` on an open without the jump says  *
+ * why: 'no-editor-route', 'rich-text', 'line-changed', 'wrong-note', 'failed', 'no-editor'.                                                        *
  ***************************************************************************************************************************************************/
 export async function openInlineLine(noteId: string, n: number, text?: string, twin?: { rank: number, count: number, lines?: number[] }){
     if (typeof noteId !== "string" || !noteId) return { ok: false, reason: "failed" }
@@ -102,11 +103,11 @@ export async function openInlineLine(noteId: string, n: number, text?: string, t
     while (true){
         last = await runEditorCommand("cockpitShowLine", Object.assign({ noteId, line, text: wanted }, twinOf(twin)))
         if (last && last.ok) return { ok: true, via: "editor" }
-        if (last && last.reason === "line-changed") return { ok: true, via: "open", reason: "line-changed" }
+        if (last) return { ok: true, via: "open", reason: last.reason || "failed" }
         if (Date.now() + OPEN_RETRY_MS >= deadline) break
         await delay(OPEN_RETRY_MS)
     }
-    return { ok: true, via: "open", reason: last && last.reason ? last.reason : "no-editor" }
+    return { ok: true, via: "open", reason: "no-editor" }
 }
 
 /** setInlineLineChecked ****************************************************************************************************************************

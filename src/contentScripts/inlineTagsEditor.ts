@@ -49,16 +49,28 @@ const InlineTags = require("../core/inlineTags")
 /** Variable Setup *********************************************************************************************************************************/
 /** The one style element per document. Its id is the brief's, so a second editor in the same window rewrites the same element. */
 const STYLE_ELEMENT_ID = "cockpit-inline-tags"
-/** The line flashed after a jump: visible on any theme, and gone after FLASH_MS, so it never reads as a selection. */
-const FLASH_CSS = ".cockpit-itag-flash{background-color:rgba(255, 196, 0, 0.35);}"
-const FLASH_MS = 1000
+/** The line flashed after a jump: visible on any theme, faded out by CSS in about a second, so it never reads as a selection. The fade is an
+ * animation, not a timer: nothing is dispatched to end it (see flashExtension). */
+const FLASH_CSS = "@keyframes cockpit-itag-flash{from{background-color:rgba(255, 196, 0, 0.35);}to{background-color:transparent;}}"
+    + ".cockpit-itag-flash{animation:cockpit-itag-flash 1.2s ease-out forwards;}"
+/** A chip split by another plugin's mark that sits OUTSIDE it (only a mark of the same lowest precedence can be, see highlighter): CodeMirror
+ * then draws the chip as two spans, one of them inside the other plugin's span. These rules find exactly that shape - a chip span next to a
+ * foreign span whose first (or last) element is a chip span - and take the padding and the rounded corners off the two inner edges, so the
+ * pieces read as one box. (CSS cannot see text nodes: a foreign mark ending exactly at one chip with another chip one space after it would
+ * also lose the inner corners there; that needs two plugins' marks to meet at a chip's edge, and it costs a corner, never a gap.) */
+const CHIP_SPLIT_CSS = ".cm-editor .cockpit-itag:has(+ span:not(.cockpit-itag) > .cockpit-itag:first-child),"
+    + ".cm-editor span:not(.cockpit-itag):has(+ .cockpit-itag) > .cockpit-itag:last-child"
+    + "{border-top-right-radius:0;border-bottom-right-radius:0;padding-right:0;}"
+    + ".cm-editor .cockpit-itag + span:not(.cockpit-itag) > .cockpit-itag:first-child,"
+    + ".cm-editor span:not(.cockpit-itag):has(> .cockpit-itag:last-child) + .cockpit-itag"
+    + "{border-top-left-radius:0;border-bottom-left-radius:0;padding-left:0;}"
 /** How long cockpitShowLine waits for the editor to hold the note the host just opened, how long cockpitSetLineBox waits (inside the host's 1.5 s),
  * and how often both look. */
 const NOTE_WAIT_MS = 3000
 const TICK_WAIT_MS = 1000
 const NOTE_POLL_MS = 100
-/** One more scroll this long after a jump: Joplin may restore the note's own scroll position just after it loads the note. */
-const RESCROLL_MS = 400
+/** How long after a jump a restore of the note's old scroll position by Joplin is answered (see keepAfterRestore). */
+const RESTORE_WINDOW_MS = 1500
 const KINDS = ["hash", "at", "plus", "slash", "other"]
 
 /** NonEmptyRegExp **********************************************************************************************************************************
@@ -104,7 +116,7 @@ function isSkippedContext(cmLanguage: any, state: any, position: number): boolea
  * The decorations are rebuilt rather than patched whenever the document or the syntax tree changed, since a code context can span lines and        *
  * MatchDecorator's patch path rescans only the changed line; otherwise updateDeco keeps them right across scrolling.                               *
  ***************************************************************************************************************************************************/
-function highlighter(cmView: any, cmLanguage: any, syntax: any){
+function highlighter(cmView: any, cmState: any, cmLanguage: any, syntax: any){
     if (!syntax || !syntax.tag) return []
     var marks: any = {}
     for (var kind of KINDS) marks[kind] = cmView.Decoration.mark({ class: "cockpit-itag cockpit-itag--" + kind })
@@ -125,7 +137,11 @@ function highlighter(cmView: any, cmLanguage: any, syntax: any){
             }
         },
     })
-    return cmView.ViewPlugin.fromClass(class {
+    // Prec.lowest: CodeMirror draws a mark from a LOWER-precedence source outside the marks of higher ones (RangeSet.spans ranks the sets in
+    // facet order, highest precedence first, and the content builder wraps the text in the active marks in rank order, the first innermost:
+    // wrapMarks in @codemirror/view, read in Joplin 3.6's bundle). So at the lowest precedence the chip wraps another plugin's mark on a word
+    // inside the tag (Harper's lint underline on "CE" in +CE) instead of being cut in two around it, and the chip stays ONE element.
+    return cmState.Prec.lowest(cmView.ViewPlugin.fromClass(class {
         decorations: any
         constructor(view: any){
             try {
@@ -145,13 +161,14 @@ function highlighter(cmView: any, cmLanguage: any, syntax: any){
                 this.decorations = cmView.Decoration.none
             }
         }
-    }, { decorations: (value: any) => value.decorations })
+    }, { decorations: (value: any) => value.decorations }))
 }
 
 /** flashExtension **********************************************************************************************************************************
- * The line decoration a jump shows for about a second: one StateEffect carrying a line start (or null to clear) and one StateField holding the     *
- * decoration, mapped through edits so a keystroke during the flash does not leave it on the wrong line. It lives outside the settings              *
- * compartment, so a refresh never drops a flash in progress.                                                                                       *
+ * The line decoration a jump shows: one StateEffect carrying a line start (or null) and one StateField holding the decoration. Its look fades      *
+ * by CSS (FLASH_CSS), and the decoration itself goes with the user's next move or edit, inside that transaction: nothing of Cockpit's is           *
+ * dispatched after the jump, so nothing redraws or re-measures the editor on a timer. It lives outside the settings compartment, so a refresh      *
+ * never drops it.                                                                                                                                  *
  ***************************************************************************************************************************************************/
 function flashExtension(cmView: any, cmState: any){
     var effect = cmState.StateEffect.define()
@@ -159,7 +176,8 @@ function flashExtension(cmView: any, cmState: any){
     var field = cmState.StateField.define({
         create: () => cmView.Decoration.none,
         update: (value: any, transaction: any) => {
-            var next = value.map(transaction.changes)
+            // Gone with the user's next move or edit, carried by that transaction: no dispatch of Cockpit's own ends the flash.
+            var next = transaction.selection || transaction.docChanged ? cmView.Decoration.none : value
             for (var each of transaction.effects){
                 if (each.is(effect)) next = each.value === null ? cmView.Decoration.none : cmView.Decoration.set([lineMark.range(each.value)])
             }
@@ -182,7 +200,7 @@ function applyStyle(view: any, css: string){
         element.id = STYLE_ELEMENT_ID
         doc.head.appendChild(element)
     }
-    element.textContent = String(css || "") + FLASH_CSS
+    element.textContent = String(css || "") + CHIP_SPLIT_CSS + FLASH_CSS
 }
 
 /** boxLine / jumpLine ******************************************************************************************************************************
@@ -294,7 +312,7 @@ function mount(context: InlineTagsEditorContext, editorControl: InlineTagsEditor
         var syntax = on ? acceptedSyntax(answer) : null
         currentSyntax = syntax
         applyStyle(view, on ? answer.css : "")
-        view.dispatch({ effects: compartment.reconfigure(highlighter(cmView, cmLanguage, syntax)) })
+        view.dispatch({ effects: compartment.reconfigure(highlighter(cmView, cmState, cmLanguage, syntax)) })
     }
     var refresh = () => Promise.resolve(context.postMessage({ type: "settings" }))
         .then((answer: any) => {
@@ -315,14 +333,58 @@ function mount(context: InlineTagsEditorContext, editorControl: InlineTagsEditor
     refresh()
 }
 
+/** keepAfterRestore ********************************************************************************************************************************
+ * Joplin restores a note's last scroll position when the note has rendered (useMessageHandler, 'noteRenderComplete' -> scrollTo the saved          *
+ * percent). With the editor alone that happens before the jump; beside the viewer it comes when the viewer has rendered, after the jump, and       *
+ * takes the line away again (seen in the e2e spec's split layout). So for RESTORE_WINDOW_MS after the jump one scroll listener waits: the first    *
+ * scroll that leaves the jumped-to line off screen while the cursor is still on it - someone else's scroll, never the jump's own, which keeps      *
+ * the line in view - gets ONE more scrollIntoView, and the listener goes. It does not answer its own scroll, it never repeats, and a move of       *
+ * the cursor or the end of the window ends it without a dispatch.                                                                                  *
+ ***************************************************************************************************************************************************/
+function keepAfterRestore(view: any, cmView: any, start: number){
+    var scroller = view.scrollDOM
+    if (!scroller || typeof scroller.addEventListener !== "function") return
+    var done = false
+    var stop = () => {
+        if (done) return
+        done = true
+        scroller.removeEventListener("scroll", onScroll)
+    }
+    var onScroll = () => {
+        try {
+            if (done) return
+            if (!view.dom.isConnected || view.state.selection.main.head !== start){
+                stop()
+                return
+            }
+            var box = scroller.getBoundingClientRect()
+            var at = view.coordsAtPos(start)
+            if (at && at.bottom > box.top && at.top < box.bottom) return
+            stop()
+            view.dispatch({ effects: cmView.EditorView.scrollIntoView(start, { y: "center" }) })
+        } catch (error) {
+            stop()
+        }
+    }
+    scroller.addEventListener("scroll", onScroll, { passive: true })
+    setTimeout(stop, RESTORE_WINDOW_MS)
+}
+
 /** showLine ****************************************************************************************************************************************
  * The command behind a click on an inline line in the panel (brief section 9, "Click"): the host has just opened the note, so this waits - its own *
  * short retry, NOTE_WAIT_MS at most, never a fixed sleep - until the editor holds that note, its text included (see bodyPending in mount), finds   *
- * the line with jumpLine, puts the cursor at its start, scrolls it to the middle and flashes it. The cursor is collapsed: the text is never        *
- * selected, so a stray key cannot replace the line.                                                                                                *
+ * the line with jumpLine, puts the cursor at its start, scrolls it to the middle and flashes it, in ONE transaction. The cursor is collapsed: the  *
+ * text is never selected, so a stray key cannot replace the line.                                                                                  *
+ *                                                                                                                                                  *
+ * ONE SCROLL, AND NOTHING AFTER IT. The owner's report (2.12 build, a 206,000-character note, editor-only layout, markup rendered in the editor):  *
+ * the note kept jumping after the jump. Not reproduced in Joplin 3.6.14 with his editor settings, a generated note of that shape and his editor    *
+ * plugins (the scroller settles at once; e2e/inline-tags-editor.spec.ts keeps that measurement). What this command did after its jump on a         *
+ * timer is gone all the same: the unconditional second scrollIntoView 400 ms later and the dispatch that cleared the flash at one second. The      *
+ * jump is one transaction (cursor, scroll, flash); only when Joplin's own scroll restore takes the line off screen right after it does             *
+ * keepAfterRestore bring it back, once. Landing near the line on a long note and settling is the aim.                                              *
  *                                                                                                                                                  *
  * Answers { ok: true }, or { ok: false, reason } with 'wrong-note' (the editor never held the note in time), 'line-changed' (the line is not in    *
- * the note any more) or 'failed'; the host retries on the first and gives up on the second.                                                        *
+ * the note any more) or 'failed'; any answer ends the host's asking.                                                                               *
  ***************************************************************************************************************************************************/
 function showLine(view: any, cmView: any, flash: any, connected: () => boolean, currentNoteId: () => string, syntaxNow: () => any,
     request: any): Promise<any> {
@@ -345,24 +407,7 @@ function showLine(view: any, cmView: any, flash: any, connected: () => boolean, 
                     effects: [cmView.EditorView.scrollIntoView(start, { y: "center" }), flash.effect.of(start)],
                 })
                 view.focus()
-                // Joplin restores a note's last scroll position just after loading it, which can land after this jump: once more, only while the
-                // cursor is still where the jump put it (the user has not moved on), and without touching the selection.
-                setTimeout(() => {
-                    try {
-                        if (connected() && view.state.selection.main.head === start){
-                            view.dispatch({ effects: cmView.EditorView.scrollIntoView(start, { y: "center" }) })
-                        }
-                    } catch (error) {
-                        // The jump itself has happened; a second scroll is only a courtesy.
-                    }
-                }, RESCROLL_MS)
-                setTimeout(() => {
-                    try {
-                        if (connected()) view.dispatch({ effects: flash.effect.of(null) })
-                    } catch (error) {
-                        // A destroyed editor has no flash left to clear.
-                    }
-                }, FLASH_MS)
+                keepAfterRestore(view, cmView, start)
                 resolve({ ok: true })
             } catch (error) {
                 console.warn("Cockpit: could not show the inline tag line", error)
