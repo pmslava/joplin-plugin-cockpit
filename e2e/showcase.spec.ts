@@ -3,7 +3,7 @@ import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as http from 'http';
 import * as path from 'path';
-import { launchJoplin, closeJoplin, JoplinInstance } from './launch';
+import { launchJoplin, closeJoplin, createProfile as createJoplinProfile, JoplinInstance } from './launch';
 import {
   activateJoplinMenuItem,
   agendaPanel,
@@ -11,15 +11,21 @@ import {
   createProfile as createPanelProfile,
   editCurrentProfile,
   dockCockpitPanelLeft,
+  inlineLinesButtonState,
+  inlineLinesByGroup,
   panelTodoTitles,
   refreshPanel,
+  saveViewIntoCurrentProfile,
   screenshotDialog,
   selectCalendarDay,
   selectProfile,
+  setCockpitCheckboxes,
   setCockpitSetting,
   setJoplinWindowSize,
+  toggleInlineLinesButton,
   weekPlannerDays,
   PANEL_IFRAME,
+  PANEL_REFRESH_TIMEOUT,
 } from './helpers';
 
 /**
@@ -34,6 +40,9 @@ import {
  *       npx playwright test e2e/showcase.spec.ts --retries=0 --global-timeout=3600000
  *
  * Shots land in test-results/showcase/; copying them into docs/images/ is a deliberate manual step.
+ *
+ * The inline-tags pictures are a second, separate run on a profile of their own, with their own switch
+ * (SHOWCASE_INLINE_TAGS=1 in place of SHOWCASE=1; see the last describe block).
  *
  * THE CLOCK. Half the shot list is calendar work: a month grid that has to be busy, a week planner
  * that has to have most of its days filled and one empty, an Overdue group that has to stay short.
@@ -1053,5 +1062,277 @@ test.describe('README screenshots', () => {
     await selectProfile(win, 'Everything');
     // eslint-disable-next-line no-console
     console.log('captured files:', captured.join(', '));
+  });
+});
+
+/** ------------------------------------------------------------------------------------------------
+ * Inline tags (2.12) - a run of its own
+ *
+ *     npm run dist && SHOWCASE_INLINE_TAGS=1 xvfb-run -a --server-args="-screen 0 1920x1080x24" \
+ *       npx playwright test e2e/showcase.spec.ts --retries=0
+ *
+ * Its own profile, because the feature needs two things the main run's profile has not got: the
+ * Inline tags setting switched on BEFORE Joplin starts (the chips in the editor come from an editor
+ * script Joplin registers only at startup, so the setting is ticked and Joplin relaunched on the same
+ * profile), and the Markdown editor alone in the note pane, so the chips are what the reader sees
+ * beside the panel. A small team's notes are staged with tagged lines dated yesterday, today and
+ * tomorrow of the shifted capture day, so Overdue, Today and Tomorrow each have lines to show.
+ * --------------------------------------------------------------------------------------------- */
+
+/** The staged notes and to-dos, their lines dated around `now`: every kind of chip, open, ticked and box-less lines. */
+function buildInlineTagFixtures(now: Date) {
+  const isoDay = (offset: number) => {
+    const date = new Date(now);
+    date.setDate(date.getDate() + offset);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  };
+  const at = (offsetDays: number, hour: number, minute: number) => {
+    const date = new Date(now);
+    date.setDate(date.getDate() + offsetDays);
+    date.setHours(hour, minute, 0, 0);
+    return date.getTime();
+  };
+  const [Y, T, TM] = [isoDay(-1), isoDay(0), isoDay(1)];
+  const items: Array<{ title: string; notebook: 'Projects' | 'Team' | 'Hiring'; due: number | null; body: string }> = [
+    {
+      // The note opened in the editor beside the panel: it has to read as a real note, not a list of tag samples.
+      title: 'Website relaunch',
+      notebook: 'Projects',
+      due: null,
+      body: [
+        'Launch target is Friday. The design is signed off; what is left is the content and the move of the blog.',
+        '',
+        '## Open',
+        '',
+        `- [ ] +AB //${Y} @Anna #Website Send the signed contract to the agency`,
+        `- [ ] +AB //${T} @Marco #Website Review the new landing page`,
+        `- [ ] +CD //${TM} @Marco #Website Move the blog to the new domain`,
+        '',
+        '## Done',
+        '',
+        `- [x] //${T} @Anna #Website Approve the colour palette`,
+        '',
+        '## Notes',
+        '',
+        `//${T} @Marco #Website Staging is up, feedback goes into this note`,
+        '',
+        'The old site stays reachable under its own address for a month after the launch.',
+        '',
+      ].join('\n'),
+    },
+    {
+      title: 'Weekly sync',
+      notebook: 'Team',
+      due: null,
+      body: [
+        'Monday, whole team, thirty minutes.',
+        '',
+        `//${T} @Anna @Marco The relaunch goes out on Friday, the blog follows a week later`,
+        `- [ ] //${Y} @Marco #Hiring Post the job ad on both boards`,
+        `- [ ] +CD //${T} @Marco #Website Update the staging server`,
+        `- [ ] //${TM} @Anna #Hiring Share the interview notes`,
+        '',
+      ].join('\n'),
+    },
+    {
+      // Due today, with a line for tomorrow: on Tomorrow it is drawn only for that line.
+      title: 'Prepare the offer',
+      notebook: 'Hiring',
+      due: at(0, 15, 0),
+      body: [
+        `- [ ] +AB //${T} @Anna #Hiring Check the salary band with finance`,
+        `- [ ] //${TM} @Marco #Hiring Send the offer letter`,
+        '',
+      ].join('\n'),
+    },
+    {
+      title: 'Plan the launch announcement',
+      notebook: 'Projects',
+      due: at(1, 11, 0),
+      body: `- [ ] +AB //${TM} @Anna #Website Write the launch post\n`,
+    },
+    { title: 'Call the hosting provider', notebook: 'Projects', due: at(-1, 16, 0), body: 'Ask about moving the DNS records.\n' },
+    { title: 'Book the interview rooms', notebook: 'Hiring', due: at(1, 9, 30), body: '' },
+  ];
+  return items;
+}
+
+test.describe('README screenshots: inline tags', () => {
+  test.skip(!process.env.SHOWCASE_INLINE_TAGS, 'Set SHOWCASE_INLINE_TAGS=1 to capture the inline-tags screenshots');
+  test.describe.configure({ retries: 0 });
+
+  let joplin: JoplinInstance;
+
+  /** The lines the panel draws under each group heading, for the log: what the shot is about to show. */
+  async function linesByGroup(win: Page): Promise<string> {
+    const groups = await inlineLinesByGroup(win);
+    return Object.entries(groups)
+      .map(([heading, rows]) => `${heading}: ${rows.map((row) => `${row.title} [${row.lines.length}]`).join(', ')}`)
+      .join(' | ');
+  }
+
+  /** The panel's search field, emptied and left without focus. */
+  async function emptySearch(win: Page): Promise<void> {
+    const panel = await agendaPanel(win);
+    const field = panel.locator('#searchFilter');
+    await field.click();
+    await win.keyboard.press('Control+a');
+    await win.keyboard.press('Delete');
+    await win.keyboard.press('Escape');
+    await win.waitForTimeout(1500);
+  }
+
+  test.beforeAll(async () => {
+    test.setTimeout(15 * 60_000);
+    fs.mkdirSync(OUT_DIR, { recursive: true });
+    fs.mkdirSync(SCRATCH, { recursive: true });
+
+    // The same shifted clock as the main run: a weekday morning, so Today's to-do is not overdue whenever this runs.
+    const captureNow = armTimeShift();
+    // eslint-disable-next-line no-console
+    console.log(`capture clock: ${captureNow.toString()} (real: ${new Date().toString()})`);
+
+    const profileDir = createJoplinProfile(true, {
+      theme: 2,
+      themeAutoDetect: false,
+      'editor.migration': 1,
+      richTextBannerDismissed: true,
+      // The Markdown editor alone: the chips are drawn in it, and the viewer beside it would show the same lines twice.
+      'editor.codeView': true,
+      noteVisiblePanes: ['editor'],
+      'clipperServer.autoStart': true,
+      'api.token': API_TOKEN,
+      'api.port': API_PORT,
+    });
+    joplin = await launchJoplin({ profileDir });
+    // Cockpit registers most of its settings after its first ones; with the panel drawn, the Options screen has them all.
+    await agendaPanel(joplin.win);
+    await joplin.win.waitForTimeout(3000);
+    await setCockpitCheckboxes(joplin.win, { 'Inline tags': true });
+    await closeJoplin(joplin, { keepProfile: true });
+    joplin = await launchJoplin({ profileDir });
+    const { win } = joplin;
+
+    await setJoplinWindowSize(win, HERO_WINDOW_WIDTH, WINDOW_HEIGHT);
+    await apiReady(win);
+
+    const folders: Record<string, string> = {};
+    for (const name of ['Projects', 'Team', 'Hiring']) folders[name] = (await apiPost('/folders', { title: name })).id;
+    const items = buildInlineTagFixtures(captureNow);
+    for (const item of items) {
+      await apiPost('/notes', {
+        title: item.title,
+        body: item.body,
+        parent_id: folders[item.notebook],
+        is_todo: item.due == null ? 0 : 1,
+        todo_due: item.due ?? 0,
+      });
+    }
+
+    // The button pressed is saved into the profile itself, so the first shot's profile name carries no "view changed" asterisk.
+    await editCurrentProfile(win, { name: 'Everything', showInlineLines: true });
+
+    await activateJoplinMenuItem(win, /^Toggle sidebar$/);
+    await win.waitForTimeout(1200);
+    await activateJoplinMenuItem(win, /^Toggle note list$/);
+    await win.waitForTimeout(1500);
+    // eslint-disable-next-line no-console
+    console.log('docked left:', await dockCockpitPanelLeft(win, PANEL_IFRAME));
+    await agendaPanel(win);
+    await setPanelWidth(win, PANEL_WIDTH);
+    // eslint-disable-next-line no-console
+    console.log('panel box after layout:', JSON.stringify(await win.locator(PANEL_IFRAME).boundingBox()));
+
+    await settlePanel(win, items.filter((item) => item.due != null).map((item) => item.title));
+  });
+
+  test.afterAll(async () => {
+    if (joplin) await closeJoplin(joplin);
+    delete process.env.LD_PRELOAD;
+    delete process.env.COCKPIT_TIME_OFFSET_SEC;
+  });
+
+  /** ---------------------------------------------------------------------------------------------
+   * inline-tags.png - the button pressed: the dated lines on their days, and the note in the editor
+   * ------------------------------------------------------------------------------------------ */
+  test('inline tags', async () => {
+    test.setTimeout(6 * 60_000);
+    const { win } = joplin;
+    if ((await inlineLinesButtonState(win)) !== 'true') await toggleInlineLinesButton(win);
+    // Waits for the background reading of the bodies: every group has its lines once Tomorrow has the carrier's.
+    await expect
+      .poll(
+        async () => (await inlineLinesByGroup(win))['Tomorrow']?.some((row) => row.title === 'Prepare the offer' && row.lines.length === 1),
+        { timeout: PANEL_REFRESH_TIMEOUT, intervals: [1000, 2000, 4000] }
+      )
+      .toBe(true);
+    await waitForNotebookPills(win, 'inline-tags');
+
+    // A click on one of the note's lines opens it in the editor; a click on its row would select the row and paint it over its lines.
+    const panel = await agendaPanel(win);
+    await panel.locator('.inline-line', { hasText: 'Review the new landing page' }).locator('.inline-line-text').first().click();
+    await expect.poll(async () => win.locator('.cm-editor .cm-content').first().textContent(), { timeout: 30_000 }).toContain('landing page');
+    // The editor draws the line its cursor is on as plain source ("- [ ]" in place of the box), so the cursor goes to the closing prose
+    // line, and then the editor loses focus to the panel, which hides the cursor. The pointer is parked over the editor's empty foot.
+    await win.waitForTimeout(2000);
+    await win.locator('.cm-editor .cm-line', { hasText: 'The old site' }).first().click();
+    await panel.locator('body').click({ position: { x: 5, y: 5 } }).catch(() => undefined);
+    await win.mouse.move(HERO_WINDOW_WIDTH - 40, WINDOW_HEIGHT - 60);
+    await win.waitForTimeout(1500);
+    await clearRowSelection(win);
+    // eslint-disable-next-line no-console
+    console.log('selected rows:', await panel.locator('.todo.-selected').count());
+    // eslint-disable-next-line no-console
+    console.log('lines by group:', await linesByGroup(win));
+    // eslint-disable-next-line no-console
+    console.log('editor chips:', await win.locator('.cm-editor .cockpit-itag').count());
+    await shootWindow(win, 'inline-tags.png');
+  });
+
+  /** ---------------------------------------------------------------------------------------------
+   * inline-tags-names.png and inline-tags-search.png - "@" opens the names, "@Anna" narrows the list
+   * ------------------------------------------------------------------------------------------ */
+  test('inline tags search', async () => {
+    test.setTimeout(6 * 60_000);
+    const { win } = joplin;
+    // Released and saved, so the profile's name carries no "view changed" asterisk in these shots either.
+    await toggleInlineLinesButton(win);
+    await saveViewIntoCurrentProfile(win);
+    const panel = await agendaPanel(win);
+
+    await panel.locator('#searchFilter').click();
+    await win.keyboard.type('@', { delay: 120 });
+    await panel.locator('#searchSuggestions').waitFor({ state: 'visible', timeout: 30_000 });
+    await win.waitForTimeout(1500);
+    await win.mouse.move(HERO_WINDOW_WIDTH - 40, WINDOW_HEIGHT - 60);
+    await win.waitForTimeout(600);
+    // eslint-disable-next-line no-console
+    console.log('name suggestions:', JSON.stringify(await panel.locator('#searchSuggestions .dropdown-item').allTextContents()));
+    await shootPanelToContent(win, 'inline-tags-names.png');
+
+    // Typed on, the list closed with Escape and the query committed with Enter, as a user does.
+    await win.keyboard.type('Anna', { delay: 120 });
+    await win.waitForTimeout(400);
+    await win.keyboard.press('Escape');
+    await win.keyboard.press('Enter');
+    await expect
+      .poll(
+        async () => {
+          // Titles as drawn, with their time or date in front; a dated line is drawn on its day here too, so a note can be there twice.
+          const drawn = Object.values(await inlineLinesByGroup(win)).flat().filter((row) => row.lines.length).map((row) => row.title);
+          return ['Plan the launch announcement', 'Prepare the offer', 'Website relaunch', 'Weekly sync'].filter((title) => !drawn.some((each) => each.endsWith(title)));
+        },
+        { timeout: PANEL_REFRESH_TIMEOUT, intervals: [1000, 2000, 4000] }
+      )
+      .toEqual([]);
+    await panel.locator('body').click({ position: { x: 5, y: 5 } }).catch(() => undefined);
+    await win.mouse.move(HERO_WINDOW_WIDTH - 40, WINDOW_HEIGHT - 60);
+    await win.waitForTimeout(1500);
+    // eslint-disable-next-line no-console
+    console.log('lines by group:', await linesByGroup(win));
+    await shootWindow(win, 'inline-tags-search.png');
+
+    await emptySearch(win);
   });
 });

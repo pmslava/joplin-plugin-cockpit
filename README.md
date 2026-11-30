@@ -149,11 +149,32 @@ How items sharing a due time — and the Notes group — are ordered is a profil
 
 Tags can also be written inside a note's lines, the way the [Inline Tag Navigator](https://github.com/alondmnt/joplin-plugin-tag-navigator) plugin reads them: `- [ ] +AB //2026-11-30 @Atendee #Project Task description` carries the tags `+AB`, `//2026-11-30`, `@Atendee` and `#Project`, a date and an open box. With **Inline tags** switched on in the settings (off by default, per device), Cockpit reads those lines in the background, makes them search terms, draws them under their notes in the list, and highlights the tags in the note itself. Tags inside code spans, code blocks, HTML comments and a front-matter block are left out, and so are issue numbers and hex colours (`#123`, `#c0ffee`); each line carries only its own tags. What counts as a tag, what is left out, and the colours of the four kinds (`#`, `@`, `+`, `//`) are settings too, and travel with the settings note.
 
+![Dated inline tag lines in the panel, and the same lines in the Markdown editor](docs/images/inline-tags.png)
+
+*The hash-sign button pressed: each dated line on its day under its note or to-do, and the note itself beside the panel with its tags drawn as chips.*
+
+<!-- inline-tags.png: the whole window, Joplin Dark + Match Joplin, Cockpit docked left with the
+     hash-sign button pressed: Overdue, Today and Tomorrow with tagged lines under their notes and
+     to-dos (open blue boxes, one ticked line, box-less lines with their dot, chips of all four
+     kinds), "Prepare the offer" on Tomorrow only for its dated line; beside it "Website relaunch"
+     open in the Markdown editor with the same lines' tags drawn as chips. Made by the
+     SHOWCASE_INLINE_TAGS run of e2e/showcase.spec.ts. -->
+
+Cockpit does only the bare minimum of what Inline Tag Navigator can. It has no tag navigation panel, no saved queries, no results written into notes, no tag inheritance, values or ranges. If you work with inline tags seriously, use Inline Tag Navigator itself; the two run side by side (switch off one plugin's tag highlighting, or both will paint the tags).
+
 **Search terms.** Typed into the search field, these are answered from Cockpit's own reading of the lines and never sent to Joplin:
 
 - `@Slava`, `+AB`, `#Project` — a line carrying the tag; `#Project` also matches `#Project/Sub`, and case does not matter. Several terms mean the same line (`@Slava +AB`); after `any:1`, any of them. `-@Slava` leaves such lines out.
 - `from:2026-12-01`, `to:2026-12-31` — a line with a `//date` inside the range, both days included. `today`, `tomorrow`, `yesterday`, `day+7` and `day-7` work too.
 - `box:0`, `box:1` — a line with an open box, or a ticked one.
+
+![The list narrowed to the lines carrying @Anna](docs/images/inline-tags-search.png)
+
+*`@Anna` typed in the search field, the button released: only the notes and to-dos with a line carrying `@Anna`, each with those lines under it.*
+
+<!-- inline-tags-search.png: the same window as inline-tags.png with "@Anna" committed in the search
+     field and the hash-sign button released; the list holds only rows with an @Anna line, each with
+     its lines under it. -->
 
 Typing `@`, `+` or `#` opens the list of names Cockpit has read, each with how many lines carry it; mark several with Ctrl+click, as for `tag:`. Anything else in the field still goes to Joplin as before. While a term is typed, the list narrows to the notes and to-dos with a matching line, and every row drawn has its matching lines under it: type `@Slava` and your ordinary list becomes Slava's lines, under their notes and to-dos.
 
