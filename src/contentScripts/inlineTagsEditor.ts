@@ -181,15 +181,23 @@ function applyStyle(view: any, css: string){
     element.textContent = String(css || "") + FLASH_CSS
 }
 
-/** wantedLine **************************************************************************************************************************************
- * Which line of the editor's document a request means: the line `locate` finds for the request's text (the line itself, or the nearest one that    *
- * reads the same, when lines were added or removed above it), or, when the host knows no text, the line number itself while it exists. -1 means    *
- * the line is not there, and then nothing is done.                                                                                                 *
+/** boxLine / jumpLine ******************************************************************************************************************************
+ * Which line of the editor's text a request means. A tick may write only a line the index would keep: boxLine is locateBoxLine (line n when it is  *
+ * a kept line with that text and a box, else the ONE such line, else -1), so a twin inside a code block or the second of two identical tasks is    *
+ * never ticked. A jump loses nothing when it lands on a twin, so jumpLine tries the same first and then locate (the nearest line that reads the    *
+ * same); without a text from the host it takes the line number while it exists. -1 means nothing is done.                                          *
  ***************************************************************************************************************************************************/
-function wantedLine(lines: string[], request: any): number {
+function boxLine(view: any, syntax: any, request: any): number {
+    if (!syntax || typeof request.text !== "string") return -1
+    return InlineTags.locateBoxLine(view.state.doc.toString(), syntax, request.line, request.text)
+}
+
+function jumpLine(view: any, syntax: any, request: any): number {
+    var lines = view.state.doc.toJSON()
     var line = Math.floor(Number(request.line))
-    if (typeof request.text === "string") return InlineTags.locate(lines, Number.isFinite(line) ? line : 0, request.text)
-    return Number.isFinite(line) && line >= 0 && line < lines.length ? line : -1
+    if (typeof request.text !== "string") return Number.isFinite(line) && line >= 0 && line < lines.length ? line : -1
+    var strict = syntax ? InlineTags.locateBoxLine(lines.join("\n"), syntax, line, request.text) : -1
+    return strict >= 0 ? strict : InlineTags.locate(lines, Number.isFinite(line) ? line : 0, request.text)
 }
 
 /** The plugin entry point: Joplin calls the default export with the context, then calls plugin() once per editor MOUNT. */
@@ -246,10 +254,14 @@ function mount(context: InlineTagsEditorContext, editorControl: InlineTagsEditor
     // The note this editor holds, text included: its id once the text has followed the id, "" while it has not.
     var currentNoteId = () => bodyPending ? "" : noteIdOf(view.state)
 
+    // The syntax of the last settings answer: the decorations', and the one a tick looks its line up with (null until it came, or while off).
+    var currentSyntax = null
+    var syntaxNow = () => currentSyntax
     var applySettings = (answer: any) => {
         if (!connected()) return
         var on = !!(answer && answer.enabled)
         var syntax = on ? InlineTags.compile({ tagRegex: answer.regex, excludeRegex: answer.exclude }) : null
+        currentSyntax = syntax
         applyStyle(view, on ? answer.css : "")
         view.dispatch({ effects: compartment.reconfigure(highlighter(cmView, cmLanguage, syntax)) })
     }
@@ -267,21 +279,22 @@ function mount(context: InlineTagsEditorContext, editorControl: InlineTagsEditor
         refresh()
         return { ok: true }
     })
-    editorControl.registerCommand("cockpitShowLine", (request: any) => showLine(view, cmView, flash, connected, currentNoteId, request))
-    editorControl.registerCommand("cockpitSetLineBox", (request: any) => setLineBox(context, view, connected, currentNoteId, request))
+    editorControl.registerCommand("cockpitShowLine", (request: any) => showLine(view, cmView, flash, connected, currentNoteId, syntaxNow, request))
+    editorControl.registerCommand("cockpitSetLineBox", (request: any) => setLineBox(context, view, connected, currentNoteId, syntaxNow, request))
     refresh()
 }
 
 /** showLine ****************************************************************************************************************************************
  * The command behind a click on an inline line in the panel (brief section 9, "Click"): the host has just opened the note, so this waits - its own *
  * short retry, NOTE_WAIT_MS at most, never a fixed sleep - until the editor holds that note, its text included (see bodyPending in mount), finds   *
- * the line with locate, puts the cursor at its start, scrolls it to the middle and flashes it. The cursor is collapsed: the text is never          *
+ * the line with jumpLine, puts the cursor at its start, scrolls it to the middle and flashes it. The cursor is collapsed: the text is never        *
  * selected, so a stray key cannot replace the line.                                                                                                *
  *                                                                                                                                                  *
  * Answers { ok: true }, or { ok: false, reason } with 'wrong-note' (the editor never held the note in time), 'line-changed' (the line is not in    *
  * the note any more) or 'failed'; the host retries on the first and gives up on the second.                                                        *
  ***************************************************************************************************************************************************/
-function showLine(view: any, cmView: any, flash: any, connected: () => boolean, currentNoteId: () => string, request: any): Promise<any> {
+function showLine(view: any, cmView: any, flash: any, connected: () => boolean, currentNoteId: () => string, syntaxNow: () => any,
+    request: any): Promise<any> {
     var wanted = request && typeof request === "object" ? request : {}
     var noteId = String(wanted.noteId || "")
     var started = Date.now()
@@ -293,7 +306,7 @@ function showLine(view: any, cmView: any, flash: any, connected: () => boolean, 
                     if (Date.now() - started >= NOTE_WAIT_MS) return resolve({ ok: false, reason: "wrong-note" })
                     return setTimeout(attempt, NOTE_POLL_MS)
                 }
-                var index = wantedLine(view.state.doc.toJSON(), wanted)
+                var index = jumpLine(view, syntaxNow(), wanted)
                 if (index < 0) return resolve({ ok: false, reason: "line-changed" })
                 var start = view.state.doc.line(index + 1).from
                 view.dispatch({
@@ -331,7 +344,7 @@ function showLine(view: any, cmView: any, flash: any, connected: () => boolean, 
 
 /** setLineBox **************************************************************************************************************************************
  * The command behind a tick in the panel while the note is open in this editor (brief section 9, "Tick", step 1). It SETS the box to the state     *
- * asked for - never toggles - so a repeated click is harmless: the line is found with locate (it may have moved), setBox gives the line with the   *
+ * asked for - never toggles - so a repeated click is harmless: the line is found with boxLine (it may have moved), setBox gives the line with the  *
  * one box character changed, and exactly that one character is replaced in a transaction. Undo works, the user's unsaved typing elsewhere in the   *
  * note is untouched, the selection is mapped through the change, and Joplin saves the note as for any edit. A line already in that state is left   *
  * as it is and answered ok.                                                                                                                        *
@@ -343,7 +356,8 @@ function showLine(view: any, cmView: any, flash: any, connected: () => boolean, 
  * whichever way Joplin hands values back. Reasons: 'wrong-note' (this editor does not hold the note), 'line-changed' (the line, or its box, is     *
  * gone from the text this editor holds), 'failed'.                                                                                                 *
  ***************************************************************************************************************************************************/
-function setLineBox(context: InlineTagsEditorContext, view: any, connected: () => boolean, currentNoteId: () => string, request: any): Promise<any> {
+function setLineBox(context: InlineTagsEditorContext, view: any, connected: () => boolean, currentNoteId: () => string, syntaxNow: () => any,
+    request: any): Promise<any> {
     var wanted = request && typeof request === "object" ? request : {}
     var answer = (ok: boolean, reason?: string) => {
         var result = reason ? { ok, reason } : { ok }
@@ -357,11 +371,12 @@ function setLineBox(context: InlineTagsEditorContext, view: any, connected: () =
         var attempt = () => {
             try {
                 if (!connected() || !noteId) return resolve(answer(false, "wrong-note"))
-                if (currentNoteId() !== noteId){
+                // The text not there yet, or no settings yet to read it with: wait, then leave the tick to the data route.
+                if (currentNoteId() !== noteId || !syntaxNow()){
                     if (Date.now() - started >= TICK_WAIT_MS) return resolve(answer(false, "wrong-note"))
                     return setTimeout(attempt, NOTE_POLL_MS)
                 }
-                resolve(changeBox(view, wanted, answer))
+                resolve(changeBox(view, syntaxNow(), wanted, answer))
             } catch (error) {
                 console.warn("Cockpit: could not set the inline tag line's box", error)
                 resolve(answer(false, "failed"))
@@ -371,12 +386,12 @@ function setLineBox(context: InlineTagsEditorContext, view: any, connected: () =
     })
 }
 
-// The change itself, once the editor holds the note: locate, setBox, one character in one transaction.
-function changeBox(view: any, wanted: any, answer: (ok: boolean, reason?: string) => any){
+// The change itself, once the editor holds the note: boxLine, setBox, one character in one transaction.
+function changeBox(view: any, syntax: any, wanted: any, answer: (ok: boolean, reason?: string) => any){
     try {
         if (typeof wanted.text !== "string") return answer(false, "line-changed")
         var lines = view.state.doc.toJSON()
-        var index = wantedLine(lines, wanted)
+        var index = boxLine(view, syntax, wanted)
         if (index < 0) return answer(false, "line-changed")
         var before = lines[index]
         var after = InlineTags.setBox(before, !!wanted.checked)

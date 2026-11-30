@@ -42,6 +42,9 @@ test.describe('Inline tags in notes (highlighting, open at the line, tick in the
   const CLOSED_TASK = 'Closed task @Ticker';
   const TICK_CLOSED_BODY = ['First line', `- [ ] ${CLOSED_TASK}`, 'Last line'].join('\n');
   const RICH_BODY = ['Rich #Round trip @Check', '', 'Second paragraph +Plus'].join('\n');
+  // The review's probe: the real task deleted, its copy left inside a fence. A tick must never land in the snippet.
+  const FENCED_BODY = ['# Note', '```', '- [ ] @a call', '```', 'x', 'y'].join('\n');
+  const QUICK_BODY = ['- [ ] one @Quick', 'between', '- [ ] two @Quick'].join('\n');
 
   /** One request to Joplin's data API, with this profile's token; answers the parsed JSON, and throws on a refusal. */
   function apiJson(method: string, urlPath: string, body?: unknown): Promise<any> {
@@ -175,6 +178,8 @@ test.describe('Inline tags in notes (highlighting, open at the line, tick in the
       tickOpen: TICK_OPEN_BODY,
       tickClosed: TICK_CLOSED_BODY,
       rich: RICH_BODY,
+      fenced: FENCED_BODY,
+      quick: QUICK_BODY,
     })) {
       const made = await apiJson('POST', '/notes', { title: `Inline ${key} ${stamp}`, body, parent_id: folder.id });
       ids[key] = made.id;
@@ -277,6 +282,30 @@ test.describe('Inline tags in notes (highlighting, open at the line, tick in the
     const gone = await callPluginCommand(win, 'cockpit.debugSetInlineLineChecked', ids.tickClosed, 1, false, 'No such line @Ticker');
     expect(gone).toEqual({ ok: false, reason: 'line-changed' });
     expect(await noteBody(ids.tickClosed)).toBe(TICK_CLOSED_BODY.replace('- [ ] ', '- [x] '));
+  });
+
+  test('a tick never lands on a copy inside a code block: nothing is written and the answer is line-changed', async () => {
+    const { win } = joplin;
+    await openNote(win, ids.highlight, HIGHLIGHT_BODY);
+    const result = await callPluginCommand(win, 'cockpit.debugSetInlineLineChecked', ids.fenced, 6, true, '@a call');
+    expect(result).toEqual({ ok: false, reason: 'line-changed' });
+    expect(await noteBody(ids.fenced)).toBe(FENCED_BODY);
+  });
+
+  test('two quick ticks on two lines of a closed note both land', async () => {
+    const { win } = joplin;
+    await openNote(win, ids.highlight, HIGHLIGHT_BODY);
+    // Both fired before either answers, as two fast clicks in the panel would be.
+    const results = (await win.evaluate(
+      async (call) =>
+        Promise.all([
+          (window as any).joplin.commandService.execute('cockpit.debugSetInlineLineChecked', call.id, 0, true, 'one @Quick'),
+          (window as any).joplin.commandService.execute('cockpit.debugSetInlineLineChecked', call.id, 2, true, 'two @Quick'),
+        ]),
+      { id: ids.quick }
+    )) as any[];
+    expect(results.map((result) => [result.ok, result.via, result.written])).toEqual([[true, 'api', true], [true, 'api', true]]);
+    expect(await noteBody(ids.quick)).toBe(QUICK_BODY.replace(/- \[ \]/g, '- [x]'));
   });
 
   test('the Rich Text round trip: a note changed and saved in the Rich Text editor holds no span and no style from Cockpit', async () => {

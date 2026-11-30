@@ -12,7 +12,9 @@
  *                                                      { ok: false, reason: 'failed' }              nothing written: a read or the write failed    *
  *                                                                                                                                                  *
  * `n` is the line's 0-based index into body.split('\n') as the index stored it; `text` is the line's display text, taken from the index when the   *
- * caller does not pass it. The text is what finds the line when it has moved (locate), and a line whose text is not known is never written.        *
+ * caller does not pass it. A tick writes only a line the index would keep (locateBoxLine: line n, or the ONE kept line with that text and a box),  *
+ * never a twin in a code block or the second of two identical tasks; a click may jump more leniently (locate). A line whose text is not known is   *
+ * never written.                                                                                                                                   *
  *                                                                                                                                                  *
  * WHY TWO ROUTES FOR THE TICK. A note open in the Markdown editor may hold typing Joplin has not saved yet; a body written through the data API    *
  * under it is either reloaded over that typing or, when the editor holds unsaved changes, silently overwritten by the editor's next save (Joplin's *
@@ -29,7 +31,7 @@
 /** Imports ****************************************************************************************************************************************/
 import joplin from "api"
 import { countData } from "./instrument"
-import { inlineIndex, noteBodyWritten, offerBody } from "./inlineTagIndex"
+import { inlineIndex, inlineSyntax, noteBodyWritten, offerBody } from "./inlineTagIndex"
 import { openTodo, setNoteContent } from "./joplin"
 import { isMobile } from "./platform"
 import { startOwnWrite } from "./timer"
@@ -51,6 +53,8 @@ var editorRoute = false
 // The ticks waiting for the editor's message, by request id.
 var pendingTicks = new Map<string, (answer: any) => void>()
 var requestCounter = 0
+// The tail of each note's chain of ticks (setInlineLineChecked), by note id; an entry goes when its chain is idle, so the map never grows.
+var tickChains = new Map<string, Promise<any>>()
 
 /** enableEditorRoute *******************************************************************************************************************************
  * Called once at startup by setupInlineTagScripts, after it registered the editor content script on desktop. Until then (the setting off at        *
@@ -105,6 +109,26 @@ export async function openInlineLine(noteId: string, n: number, text?: string){
 /** setInlineLineChecked ****************************************************************************************************************************
  * A tick on an inline line's box (brief section 9, "Tick"): SET the box to `checked`, never toggle it, so a repeated click is harmless.            *
  *                                                                                                                                                  *
+ * ONE TICK AT A TIME PER NOTE. Each tick reads the note and writes it back; two ticks on one note running side by side would both read the same    *
+ * body and the second write would undo the first (two lines ticked quickly), or an untick would read the body from before its tick and find        *
+ * nothing to do. So the ticks of one note run in a chain, the editor route included, each starting when the one before has finished; a tick that   *
+ * fails, or throws, answers 'failed' and the chain goes on. Ticks on different notes do not wait for each other.                                   *
+ ***************************************************************************************************************************************************/
+export function setInlineLineChecked(noteId: string, n: number, checked: boolean, text?: string): Promise<any> {
+    if (typeof noteId !== "string" || !noteId) return Promise.resolve({ ok: false, reason: "failed" })
+    var previous = tickChains.get(noteId) || Promise.resolve()
+    var result = previous.then(() => tickOnce(noteId, n, checked, text)).catch((error) => {
+        console.error("Cockpit: the inline line's tick failed", error)
+        return { ok: false, reason: "failed" }
+    })
+    tickChains.set(noteId, result)
+    result.then(() => { if (tickChains.get(noteId) === result) tickChains.delete(noteId) })
+    return result
+}
+
+/** tickOnce ****************************************************************************************************************************************
+ * One tick, inside its note's chain.                                                                                                               *
+ *                                                                                                                                                  *
  * 1. Desktop, the note open in the Markdown editor: the content script changes the one character in the editor and answers; the index's line is    *
  *    patched (patchBox) so the list shows the tick before the saved note comes back through the feed. When the editor answers that it holds the    *
  *    note but not the line, that is the answer: its text is newer than the saved body, so nothing is written over it, the note is re-read into     *
@@ -112,8 +136,7 @@ export async function openInlineLine(noteId: string, n: number, text?: string){
  *    once.                                                                                                                                         *
  * 2. The data route (tickThroughData).                                                                                                             *
  ***************************************************************************************************************************************************/
-export async function setInlineLineChecked(noteId: string, n: number, checked: boolean, text?: string){
-    if (typeof noteId !== "string" || !noteId) return { ok: false, reason: "failed" }
+async function tickOnce(noteId: string, n: number, checked: boolean, text?: string){
     var line = lineNumber(n)
     var wanted = lineText(noteId, line, text)
     if (wanted === null){
@@ -140,41 +163,57 @@ export async function setInlineLineChecked(noteId: string, n: number, checked: b
 }
 
 /** tickThroughData *********************************************************************************************************************************
- * Step 2 of the tick: the body is read fresh, the line found with locate (it may have moved), setBox gives it with its one box character           *
- * changed, and ONE bracketed PUT writes the body back - startOwnWrite before it, setNoteContent's applyLocalWrite with it, noteBodyWritten after   *
- * it, as the panel's own writes do (applyTodoChecked), so the index has the new box before the feed row arrives. The body written differs from     *
- * the body read in exactly one character.                                                                                                          *
+ * Step 2 of the tick: the body is read fresh, the line found with locateBoxLine (line n, or the one kept line with that text and a box), setBox    *
+ * gives it with its one box character changed, and ONE bracketed PUT writes the body back - startOwnWrite before the read, setNoteContent's        *
+ * applyLocalWrite with the PUT, noteBodyWritten after it, as the panel's own writes do (applyTodoChecked), so the index has the new box before the *
+ * feed row arrives. The body written differs from the body read in exactly one character.                                                          *
  *                                                                                                                                                  *
- * Nothing is written when the line is not in the note any more (or has lost its box): the fresh body then goes into the index, so the list         *
- * stops drawing a line that is gone, and the answer is 'line-changed'. A line already in that state writes nothing either and answers ok with      *
+ * Nothing may land between the read and the write unseen: startOwnWrite (settings reads) runs before the read, so the read and the PUT are         *
+ * adjacent, and right before the PUT the note's user_updated_time is read again. When it moved - a sync download, the Rich Text editor's pending   *
+ * save - the read and the lookup run once more on the newer text; when it moved again, nothing is written and the answer is 'failed'.              *
+ *                                                                                                                                                  *
+ * Nothing is written when the line is not in the note any more, is ambiguous, or has lost its box: the fresh body then goes into the index, so the *
+ * list stops drawing a line that is gone, and the answer is 'line-changed'. A line already in that state writes nothing either and answers ok with *
  * written: false. `storePath` is startOwnWrite's answer: whether the panel repaints from the store (showOwnWrite) or as an off-store write does.   *
  ***************************************************************************************************************************************************/
 async function tickThroughData(noteId: string, line: number, text: string, checked: boolean){
-    var note = await readNote(noteId)
-    if (!note) return { ok: false, reason: "failed" }
-    var lines = note.body.split("\n")
-    var at = InlineTags.locate(lines, line, text)
-    var changed = at < 0 ? null : InlineTags.setBox(lines[at], checked)
-    if (changed === null){
-        offerFreshBody(noteId, note)
-        return { ok: false, reason: "line-changed" }
-    }
-    if (changed === lines[at]){
-        offerFreshBody(noteId, note)
-        return { ok: true, via: "api", written: false, storePath: false }
-    }
-    lines[at] = changed
-    var body = lines.join("\n")
     var storePath = false
     try {
         storePath = await startOwnWrite([noteId])
-        await setNoteContent(noteId, body)
     } catch (error) {
-        console.error("Cockpit: could not write the inline line's box into the note", error)
+        console.error("Cockpit: could not start the inline line's write", error)
         return { ok: false, reason: "failed" }
     }
-    noteBodyWritten(noteId, body)
-    return { ok: true, via: "api", written: true, storePath }
+    for (var attempt = 0; attempt < 2; attempt++){
+        var note = await readNote(noteId)
+        if (!note) return { ok: false, reason: "failed" }
+        var lines = note.body.split("\n")
+        var at = InlineTags.locateBoxLine(note.body, inlineSyntax(), line, text)
+        var changed = at < 0 ? null : InlineTags.setBox(lines[at], checked)
+        if (changed === null){
+            offerFreshBody(noteId, note)
+            return { ok: false, reason: "line-changed" }
+        }
+        if (changed === lines[at]){
+            offerFreshBody(noteId, note)
+            return { ok: true, via: "api", written: false, storePath: false }
+        }
+        lines[at] = changed
+        var body = lines.join("\n")
+        var stamp = await readStamp(noteId)
+        if (stamp === undefined) return { ok: false, reason: "failed" }
+        // The note changed after it was read: once more on the newer text, never a write over it.
+        if (stamp !== note.user_updated_time) continue
+        try {
+            await setNoteContent(noteId, body)
+        } catch (error) {
+            console.error("Cockpit: could not write the inline line's box into the note", error)
+            return { ok: false, reason: "failed" }
+        }
+        noteBodyWritten(noteId, body)
+        return { ok: true, via: "api", written: true, storePath }
+    }
+    return { ok: false, reason: "failed" }
 }
 
 /** tickInEditor ************************************************************************************************************************************
@@ -271,6 +310,17 @@ async function readNote(noteId: string){
     }
 }
 
+// The note's user_updated_time right now (one field), or undefined when it cannot be read.
+async function readStamp(noteId: string){
+    try {
+        countData("get")
+        var note = await joplin.data.get(["notes", noteId], { fields: ["id", "user_updated_time"] })
+        return note ? note.user_updated_time : undefined
+    } catch (error) {
+        return undefined
+    }
+}
+
 async function rereadIntoIndex(noteId: string){
     var note = await readNote(noteId)
     if (note) offerFreshBody(noteId, note)
@@ -287,3 +337,6 @@ function offerFreshBody(noteId: string, note: any){
 function delay(ms: number){
     return new Promise((resolve) => realSetTimeout(resolve, ms))
 }
+
+// The chain map's size on the plugin's global (frozen), so the harness can see that it empties; nothing in the plugin reads this.
+;(globalThis as any).CockpitInlineLineActions = Object.freeze({ pendingTickChains: () => tickChains.size })

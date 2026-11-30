@@ -483,6 +483,22 @@
         return -1
     }
 
+    /** locateBoxLine *******************************************************************************************************************************
+     * Which line a box may be WRITTEN into: stricter than locate, because a tick changes the user's note. The candidates are only the lines        *
+     * parseBody keeps (never a line in a code block, a comment or the front matter) that read `text` and carry a box. Line n wins when it is one;  *
+     * otherwise the one candidate there is; otherwise -1 - no candidate, or two or more alike, where guessing could tick Tuesday's copy of a      *
+     * Monday task or a snippet inside a fence - and the caller writes nothing and answers that the line has changed.                               *
+     ***********************************************************************************************************************************************/
+    function locateBoxLine(body, syntax, n, text){
+        var wanted = String(text == null ? '' : text)
+        var start = Math.floor(Number(n))
+        var candidates = parseBody(body, syntax).filter(function(line){ return line.box !== -1 && line.text === wanted })
+        for (var index = 0; index < candidates.length; index++){
+            if (candidates[index].n === start) return start
+        }
+        return candidates.length === 1 ? candidates[0].n : -1
+    }
+
     /** setBox **************************************************************************************************************************************
      * The line with its box set to the given state - "set", never "toggle", so a repeated click is harmless. Exactly one character changes: the    *
      * one between the brackets becomes 'x' or ' '. A box already in that state (an upper-case X counts as ticked) comes back as it was, byte for   *
@@ -956,6 +972,7 @@
         segments: segments,
         displayText: displayText,
         locate: locate,
+        locateBoxLine: locateBoxLine,
         setBox: setBox,
         parseQuery: parseQuery,
         filterKey: filterKey,

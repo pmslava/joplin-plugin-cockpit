@@ -9214,6 +9214,7 @@ async function main() {
         state.registrationOrder = order
         // The index's handle, taken now: the next run's bundle replaces it.
         state.inlineIndexHandle = global.CockpitInlineTagIndex
+        state.lineActionsHandle = global.CockpitInlineLineActions
         return state
     }
     const itagCommand = (state, name) => {
@@ -9572,6 +9573,7 @@ async function main() {
             return {
                 doc: {
                     toJSON: () => lines.slice(),
+                    toString: () => view.text,
                     line: (number) => ({ from: lines.slice(0, number - 1).reduce((sum, line) => sum + line.length + 1, 0), text: lines[number - 1] }),
                 },
                 facet: () => view.noteId,
@@ -9703,6 +9705,118 @@ async function main() {
         const started = Date.now()
         assert.deepStrictEqual(await mounted.commands.cockpitShowLine({ noteId: '9c'.repeat(16), line: 1, text: itagTaskText }), { ok: false, reason: 'wrong-note' })
         assert.ok(Date.now() - started >= 2900, 'it gives the editor up to 3 s to hold the note')
+    }))
+
+    // A tick writes only a line the index would keep (locateBoxLine in src/core/inlineTags.js), and one tick at a time per note. The two probe notes
+    // are the review's: a task with a copy inside a fence, and the same task under two days.
+    const itagFenced = ['# Note', '```', '- [ ] @a call', '```', 'x', 'y', '- [ ] @a call']
+    const itagTwins = ['## Mon', 'a', 'b', 'c', '- [ ] @Slava review', '## Tue', 'd', 'e', '- [ ] @Slava review']
+    const itagProbeRun = async (lines) => {
+        const state = await runInlineTags({
+            globalValues: itagDev,
+            notes: { [itagNoteID]: { id: itagNoteID, title: 'Probe note', is_todo: 0, body: lines.join('\n'), user_updated_time: 111, parent_id: 'n'.repeat(32) } },
+        })
+        state.inlineIndexHandle.offerBody(itagNoteID, 111, lines.join('\n'))
+        return state
+    }
+
+    await test('inline tags in notes: locateBoxLine takes line n, else the one kept line with that text and a box, else nothing', () => itagRealTimers(async () => {
+        const InlineTags = require('../src/core/inlineTags')
+        const syntax = InlineTags.compile({})
+        assert.strictEqual(InlineTags.locateBoxLine(itagFenced.join('\n'), syntax, 6, '@a call'), 6, 'line n itself')
+        assert.strictEqual(InlineTags.locateBoxLine(itagFenced.slice(0, 6).join('\n'), syntax, 6, '@a call'), -1, 'never the copy inside the fence')
+        assert.strictEqual(InlineTags.locateBoxLine(itagTwins.join('\n'), syntax, 4, '@Slava review'), 4, 'exact n wins over a twin')
+        assert.strictEqual(InlineTags.locateBoxLine(itagTwins.slice(2).join('\n'), syntax, 4, '@Slava review'), -1, 'two alike and neither at n: nothing')
+        assert.strictEqual(InlineTags.locateBoxLine(['new', ...itagTwins.slice(0, 5)].join('\n'), syntax, 4, '@Slava review'), 5, 'the one moved line is found')
+        assert.strictEqual(InlineTags.locateBoxLine('- @Slava review', syntax, 0, '@Slava review'), -1, 'a line without a box is not a candidate')
+    }))
+
+    await test('inline tags in notes: the data route never ticks the fenced copy or a twin - it writes nothing and answers line-changed', () => itagRealTimers(async () => {
+        const fenced = await itagProbeRun(itagFenced)
+        const tickFenced = itagCommand(fenced, itagTickCommand)
+        fenced.notes[itagNoteID].body = itagFenced.slice(0, 6).join('\n')
+        assert.deepStrictEqual(await tickFenced(itagNoteID, 6, true), { ok: false, reason: 'line-changed' })
+        assert.strictEqual(fenced.notePuts.length, 0, 'the code snippet is not written into')
+        assert.strictEqual(fenced.notes[itagNoteID].body, itagFenced.slice(0, 6).join('\n'))
+
+        const twins = await itagProbeRun(itagTwins)
+        const tickTwins = itagCommand(twins, itagTickCommand)
+        twins.notes[itagNoteID].body = itagTwins.slice(2).join('\n')
+        assert.deepStrictEqual(await tickTwins(itagNoteID, 4, true), { ok: false, reason: 'line-changed' }, 'Tuesday\'s task is not ticked for Monday\'s')
+        assert.strictEqual(twins.notePuts.length, 0)
+        // The refusal re-read the note into the index, which no longer holds a line at 4: the text is given from here on.
+        twins.notes[itagNoteID].body = itagTwins.join('\n')
+        assert.strictEqual((await tickTwins(itagNoteID, 4, true, '@Slava review')).written, true)
+        assert.deepStrictEqual(characterDiff(itagTwins.join('\n'), twins.notePuts[0].body), [[itagTwins.slice(0, 4).join('\n').length + 1 + 3, ' ', 'x']], 'exact n: Monday\'s')
+    }))
+
+    await test('inline tags in notes: the editor route never ticks the fenced copy or a twin either', () => itagRealTimers(async () => {
+        const view = fakeEditorView(itagFenced.slice(0, 6).join('\n'), itagNoteID)
+        const mounted = await mountEditorScript(view, itagSettingsAnswer())
+        const set = mounted.commands.cockpitSetLineBox
+        assert.deepStrictEqual(await set({ noteId: itagNoteID, line: 6, text: '@a call', checked: true, requestId: 'f' }), { ok: false, reason: 'line-changed' })
+        view.text = itagTwins.slice(2).join('\n')
+        assert.deepStrictEqual(await set({ noteId: itagNoteID, line: 4, text: '@Slava review', checked: true, requestId: 't' }), { ok: false, reason: 'line-changed' })
+        assert.ok(!view.dispatched.some(spec => spec.changes), 'nothing is written into the editor')
+        view.text = itagTwins.join('\n')
+        assert.deepStrictEqual(await set({ noteId: itagNoteID, line: 4, text: '@Slava review', checked: true, requestId: 'e' }), { ok: true })
+        assert.strictEqual(view.dispatched.filter(spec => spec.changes)[0].changes.from, itagTwins.slice(0, 4).join('\n').length + 1 + 3, 'exact n: Monday\'s')
+        // The jump stays lenient: with no kept line to go by, the nearest line that reads the same still gets the cursor.
+        view.text = itagFenced.slice(0, 6).join('\n')
+        assert.deepStrictEqual(await mounted.commands.cockpitShowLine({ noteId: itagNoteID, line: 6, text: '@a call' }), { ok: true })
+        assert.strictEqual(view.head, itagFenced.slice(0, 2).join('\n').length + 1, 'a wrong jump loses nothing, so the copy is where the cursor goes')
+    }))
+
+    await test('inline tags in notes: two ticks fired together on one note both land, in order, one PUT each; a tick then an untick ends unticked', () => itagRealTimers(async () => {
+        const state = await runInlineTags({ globalValues: itagDev })
+        state.inlineIndexHandle.offerBody(itagNoteID, 111, itagBody)
+        const tick = itagCommand(state, itagTickCommand)
+        const both = await Promise.all([tick(itagNoteID, 1, true), tick(itagNoteID, 4, true)])
+        assert.deepStrictEqual(both.map(result => result.written), [true, true])
+        assert.strictEqual(state.notePuts.length, 2, 'exactly two writes')
+        assert.ok(state.notePuts[0].body.includes('- [x] +AB') && state.notePuts[0].body.includes('- [ ] second'), 'the first writes the first tick')
+        assert.ok(state.notePuts[1].body.includes('- [x] +AB') && state.notePuts[1].body.includes('- [x] second'), 'the second reads the first\'s body and keeps it')
+        await Promise.all([tick(itagNoteID, 4, false), tick(itagNoteID, 4, true), tick(itagNoteID, 4, false)])
+        assert.ok(state.notes[itagNoteID].body.includes('- [ ] second'), 'tick then untick, fired together: the last one asked for wins')
+        assert.strictEqual(state.notePuts.length, 5)
+        assert.strictEqual(state.lineActionsHandle.pendingTickChains(), 0, 'the chain map is empty once the ticks are done')
+    }))
+
+    await test('inline tags in notes: a note changed between the read and the PUT is read once more; changed again, nothing is written', () => itagRealTimers(async () => {
+        const state = await runInlineTags({ globalValues: itagDev })
+        state.inlineIndexHandle.offerBody(itagNoteID, 111, itagBody)
+        const tick = itagCommand(state, itagTickCommand)
+        const isStampRead = (query) => query && Array.isArray(query.fields) && query.fields.length === 2 && query.fields.includes('user_updated_time') && !query.fields.includes('body')
+        let moves = 1
+        state.onNoteGet = async (id, query) => {
+            // A sync lands while the tick is between its read and its write: a line above, and a newer stamp.
+            if (id === itagNoteID && isStampRead(query) && moves > 0){
+                moves--
+                state.notes[itagNoteID].body = 'Synced in\n' + state.notes[itagNoteID].body
+                state.notes[itagNoteID].user_updated_time += 1
+            }
+            return undefined
+        }
+        assert.strictEqual((await tick(itagNoteID, 1, true)).written, true)
+        assert.strictEqual(state.notePuts.length, 1, 'one write')
+        assert.strictEqual(state.notePuts[0].body, 'Synced in\n' + itagBody.replace('- [ ] +AB', '- [x] +AB'), 'the newer text plus the box')
+        moves = 2
+        assert.deepStrictEqual(await tick(itagNoteID, 5, true, 'second @Slava task'), { ok: false, reason: 'failed' }, 'moved twice: it gives up')
+        assert.strictEqual(state.notePuts.length, 1, 'and writes nothing over the newer text')
+        state.onNoteGet = null
+    }))
+
+    await test('inline tags in notes: a failed tick does not block the next one on its note, and the chain map empties', () => itagRealTimers(async () => {
+        const state = await runInlineTags({ globalValues: itagDev })
+        state.inlineIndexHandle.offerBody(itagNoteID, 111, itagBody)
+        const tick = itagCommand(state, itagTickCommand)
+        let refuse = true
+        state.onDataPut = async () => { if (refuse){ refuse = false; throw new Error('refused') } }
+        const results = await Promise.all([tick(itagNoteID, 1, true), tick(itagNoteID, 4, true)])
+        assert.deepStrictEqual(results[0], { ok: false, reason: 'failed' })
+        assert.strictEqual(results[1].written, true, 'the next tick on the note still runs')
+        assert.strictEqual(state.lineActionsHandle.pendingTickChains(), 0)
+        state.onDataPut = null
     }))
 
     await test('sandbox proxy: no joplin.* member is ever read without being called in the same expression', () => {
