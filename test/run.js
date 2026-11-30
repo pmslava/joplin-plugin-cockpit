@@ -9289,8 +9289,8 @@ async function main() {
         const InlineTags = require('../src/core/inlineTags')
         const first = await handler({ type: 'settings' })
         assert.deepStrictEqual(first, {
-            enabled: true, regex: InlineTags.DEFAULT_TAG_REGEX, exclude: InlineTags.DEFAULT_EXCLUDE_REGEX, css: InlineTags.cssFor(InlineTags.DEFAULT_COLOURS),
-        }, 'the two patterns as typed (the script compiles them with the same compile) and cssFor\'s stylesheet')
+            enabled: true, regex: InlineTags.compile({}).tag.source, exclude: InlineTags.compile({}).exclude.source, css: InlineTags.cssFor(InlineTags.DEFAULT_COLOURS),
+        }, 'the two patterns as the host\'s compile accepted them, and cssFor\'s stylesheet')
         const calls = state.commandCalls.length
         await state.setSetting('inlineTagColorAt', '#aa0000 #ffffff')
         const refreshes = state.commandCalls.slice(calls).filter(c => c.name === 'editor.execCommand')
@@ -9582,6 +9582,14 @@ async function main() {
                     toJSON: () => lines.slice(),
                     toString: () => view.text,
                     line: (number) => ({ from: lines.slice(0, number - 1).reduce((sum, line) => sum + line.length + 1, 0), text: lines[number - 1] }),
+                    lineAt: (at) => {
+                        let from = 0
+                        for (const line of lines){
+                            if (at <= from + line.length) return { from, length: line.length, text: line }
+                            from += line.length + 1
+                        }
+                        return { from, length: 0, text: '' }
+                    },
                 },
                 facet: () => view.noteId,
                 selection: { main: { head: view.head || 0 } },
@@ -9824,6 +9832,123 @@ async function main() {
         assert.strictEqual(results[1].written, true, 'the next tick on the note still runs')
         assert.strictEqual(state.lineActionsHandle.pendingTickChains(), 0)
         state.onDataPut = null
+    }))
+
+    // The line the list DREW, not the number it had then: the list sends the text it drew and the line's twin position { rank, count } (the rank-th
+    // of count lines alike, box or no box). The review's two cases: "call Bob" ticked after a line was typed above it (the index, re-read, now
+    // has "new thing" at that number), and the second of two identical tasks after four lines were typed above both.
+    const itagBob = ['- [ ] @a new thing', '- [ ] @a call Bob']
+    const itagTwinsMoved = ['one', 'two', 'three', 'four', ...itagTwins]
+
+    await test('inline tags in notes: locateBoxLine with the list\'s twin position finds the line drawn, whatever its number now', () => itagRealTimers(async () => {
+        const InlineTags = require('../src/core/inlineTags')
+        const syntax = InlineTags.compile({})
+        assert.strictEqual(InlineTags.locateBoxLine(itagBob.join('\n'), syntax, 0, '@a call Bob', { rank: 0, count: 1 }), 1, 'the drawn line, not the one at n')
+        assert.strictEqual(InlineTags.locateBoxLine(itagTwinsMoved.join('\n'), syntax, 8, '@Slava review', { rank: 1, count: 2 }), 12,
+            'the second twin, although the first now sits at the stale n')
+        assert.strictEqual(InlineTags.locateBoxLine(itagTwinsMoved.join('\n'), syntax, 8, '@Slava review', { rank: 0, count: 2 }), 8, 'and the first')
+        assert.strictEqual(InlineTags.locateBoxLine([...itagTwinsMoved, '- [ ] @Slava review'].join('\n'), syntax, 8, '@Slava review', { rank: 1, count: 2 }), -1,
+            'three alike where the list drew two: no guess')
+        assert.strictEqual(InlineTags.locateBoxLine(itagTwins.slice(5).join('\n'), syntax, 8, '@Slava review', { rank: 1, count: 2 }), 3,
+            'one left where the list drew two: that one')
+        assert.strictEqual(InlineTags.locateBoxLine(itagTwinsMoved.join('\n'), syntax, 8, '@Slava review'), 8, 'without a twin, the old rule: line n wins')
+    }))
+
+    await test('inline tags in notes: the data route ticks the line the list drew - text from the caller over the index, twin over the number', () => itagRealTimers(async () => {
+        const bob = await itagProbeRun(['- [ ] @a call Bob'])
+        const tickBob = itagCommand(bob, itagTickCommand)
+        // A line typed above; the index has read the note again and now holds "new thing" at 0.
+        bob.notes[itagNoteID].body = itagBob.join('\n')
+        bob.inlineIndexHandle.offerBody(itagNoteID, 112, itagBob.join('\n'))
+        assert.strictEqual((await tickBob(itagNoteID, 0, true, '@a call Bob', 0, 1)).written, true)
+        assert.strictEqual(bob.notes[itagNoteID].body, '- [ ] @a new thing\n- [x] @a call Bob', 'the text the list drew wins over the index\'s line at n')
+
+        const twins = await itagProbeRun(itagTwins)
+        const tickTwins = itagCommand(twins, itagTickCommand)
+        twins.notes[itagNoteID].body = itagTwinsMoved.join('\n')
+        assert.strictEqual((await tickTwins(itagNoteID, 8, true, '@Slava review', 1, 2)).written, true)
+        assert.deepStrictEqual(characterDiff(itagTwinsMoved.join('\n'), twins.notePuts[0].body), [[itagTwinsMoved.slice(0, 12).join('\n').length + 1 + 3, ' ', 'x']],
+            'the second twin, not the first that took over the number')
+        twins.notes[itagNoteID].body = [...itagTwinsMoved, '- [ ] @Slava review'].join('\n')
+        assert.deepStrictEqual(await tickTwins(itagNoteID, 8, false, '@Slava review', 1, 2), { ok: false, reason: 'line-changed' }, 'a changed twin count')
+        assert.strictEqual(twins.notePuts.length, 1)
+    }))
+
+    await test('inline tags in notes: the editor route gets the twin position and ticks the line the list drew', () => itagRealTimers(async () => {
+        const state = await itagEditorRun(async (request) => request.name === 'cockpitSetLineBox' ? { ok: true } : undefined)
+        await itagCommand(state, itagTickCommand)(itagNoteID, 1, true, itagTaskText, 0, 1)
+        assert.deepStrictEqual(Object.assign({}, lineBoxRequests(state)[0].args[0], { requestId: 'id' }),
+            { noteId: itagNoteID, line: 1, text: itagTaskText, checked: true, requestId: 'id', rank: 0, count: 1 }, 'the request carries rank and count')
+        await itagCommand(state, itagOpenCommand)(itagNoteID, 1, itagTaskText, 0, 1)
+        assert.deepStrictEqual(state.editorSeen.filter(each => each.name === 'cockpitShowLine')[0].args[0], { noteId: itagNoteID, line: 1, text: itagTaskText, rank: 0, count: 1 })
+
+        const view = fakeEditorView(itagTwinsMoved.join('\n'), itagNoteID)
+        const mounted = await mountEditorScript(view, itagSettingsAnswer())
+        assert.deepStrictEqual(await mounted.commands.cockpitSetLineBox({ noteId: itagNoteID, line: 8, text: '@Slava review', checked: true, requestId: 'w', rank: 1, count: 2 }), { ok: true })
+        assert.strictEqual(view.dispatched.filter(spec => spec.changes)[0].changes.from, itagTwinsMoved.slice(0, 12).join('\n').length + 1 + 3, 'the second twin')
+        view.text = [...itagTwinsMoved, '- [ ] @Slava review'].join('\n')
+        assert.deepStrictEqual(await mounted.commands.cockpitSetLineBox({ noteId: itagNoteID, line: 8, text: '@Slava review', checked: true, requestId: 'c', rank: 1, count: 2 }),
+            { ok: false, reason: 'line-changed' }, 'a changed twin count writes nothing')
+        view.text = itagBob.join('\n')
+        assert.deepStrictEqual(await mounted.commands.cockpitShowLine({ noteId: itagNoteID, line: 0, text: '@a call Bob', rank: 0, count: 1 }), { ok: true })
+        assert.strictEqual(view.head, itagBob[0].length + 1, 'the jump goes to the line drawn too')
+    }))
+
+    await test('inline tags in notes: the editor builds its patterns from the sources the host accepted, and reads a line only up to SCAN_LIMIT', () => itagRealTimers(async () => {
+        const InlineTags = require('../src/core/inlineTags')
+        // The host accepted a pattern; the script must not judge it again (a timed probe could refuse it there).
+        const accepted = await mountEditorScript(fakeEditorView(itagBody, itagNoteID), Object.assign(itagSettingsAnswer(), { regex: '(?<=^|\\s)%[a-z]+', exclude: '' }))
+        assert.strictEqual(accepted.fake.decorators[0].regexp.source, '(?<=^|\\s)%[a-z]+')
+        assert.strictEqual(accepted.fake.decorators.length, 1)
+        const none = await mountEditorScript(fakeEditorView(itagBody, itagNoteID), Object.assign(itagSettingsAnswer(), { regex: null }))
+        assert.strictEqual(none.fake.decorators.length, 0, 'no tag pattern from the host: no chips')
+        // A tag past the scan limit of a long line is left plain, as parseBody leaves it.
+        const long = 'x '.repeat(InlineTags.SCAN_LIMIT / 2) + '#late'
+        const view = fakeEditorView(long, itagNoteID)
+        const mounted = await mountEditorScript(view, itagSettingsAnswer())
+        const added = []
+        mounted.fake.decorators[0].decorate((from, to) => added.push([from, to]), long.length - 5, long.length, ['#late'], view)
+        mounted.fake.decorators[0].decorate((from, to) => added.push([from, to]), 2, 6, ['#ear'], view)
+        assert.deepStrictEqual(added, [[2, 6]])
+        assert.deepStrictEqual(InlineTags.parseBody(long, InlineTags.compile({})), [], 'the index keeps nothing there either')
+    }))
+
+    await test('inline tags in notes: the settings answer carries the sources compile accepted, and the viewer compiles once per pattern pair', () => itagRealTimers(async () => {
+        const InlineTags = require('../src/core/inlineTags')
+        const state = await runInlineTags({ settings: { inlineTagRegex: '(?<=^|\\s)%[a-z]+', inlineTagExcludeRegex: '(a+)+' } })
+        const answer = await state.contentScriptHandlers[itagEditorID]({ type: 'settings' })
+        assert.strictEqual(answer.regex, new RegExp('(?<=^|\\s)%[a-z]+').source, 'the accepted tag source')
+        assert.strictEqual(answer.exclude, '', 'an exclude compile refused reaches the editor as no exclusion')
+        // The viewer: plugin() runs for every render; compile (and its probe) runs once per pair of setting strings.
+        const MarkdownIt = require('markdown-it')
+        const file = path.join(__dirname, '..', 'dist', 'contentScripts', 'inlineTagsViewer.js')
+        delete require.cache[require.resolve(file)]
+        const viewer = require(file).default({})
+        let reads = 0
+        const values = { inlineTags: true, inlineTagRegex: '(?<=^|\\s)%[a-z]+' }
+        const settingValue = (key) => { if (key === 'inlineTagRegex') reads++; return values[key] }
+        // compile's safety probe times a user pattern with Date.now; counting those calls counts the compiles.
+        const realNow = Date.now
+        let clockReads = []
+        const render = () => {
+            let count = 0
+            Date.now = () => { count++; return realNow() }
+            try {
+                const md = new MarkdownIt({ html: true })
+                viewer.plugin(md, { settingValue })
+                assert.ok(md.render('%abc').includes('cockpit-itag'), 'the user pattern draws chips')
+            } finally {
+                Date.now = realNow
+            }
+            clockReads.push(count)
+        }
+        for (let index = 0; index < 20; index++) render()
+        assert.strictEqual(reads, 20, 'the settings are read for every render')
+        assert.ok(clockReads[0] > 0, 'the first render compiles and probes the pattern')
+        assert.deepStrictEqual(clockReads.slice(1), new Array(19).fill(0), 'the next 19 reuse it: no probe per render')
+        values.inlineTagRegex = '(?<=^|\\s)%[a-c]+'
+        render()
+        assert.ok(clockReads[20] > 0, 'a changed pattern is compiled again')
     }))
 
     await test('sandbox proxy: no joplin.* member is ever read without being called in the same expression', () => {

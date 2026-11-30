@@ -43,6 +43,9 @@ const SKIP_CONTAINER_TAGS = ["code", "pre", "kbd", "samp"]
 const ENV_STYLE_KEY = "cockpitInlineTagsStyle"
 /** Stands for "some non-space character" before a text token that does not start a line: see wrapText. */
 const SENTINEL = "\u0001"
+/** The last pair of pattern strings and their compiled syntax, kept for the whole session at module level: plugin() runs for every render, and
+ * compile() runs its safety probe, so it runs once per pair of setting strings, never once per render. */
+const compiled = { key: null, syntax: null }
 /** The tokens after which a text token starts where a line's text starts: a line break, and the tokens Joplin's checkbox rule puts before a task
  * line's label (`- [ ] ` ends in a space, so the label's first tag follows whitespace in the source). */
 const LINE_START_BEFORE = ["softbreak", "hardbreak", "checkbox_wrapper_open", "checkbox_input", "label_open"]
@@ -50,11 +53,10 @@ const LINE_START_BEFORE = ["softbreak", "hardbreak", "checkbox_wrapper_open", "c
 /** The plugin entry point: Joplin calls the default export once, then plugin() with a fresh markdown-it instance for every render. */
 export default (_context: any) => {
     var known = {}
-    var compiled = { key: null, syntax: null }
     return {
         plugin: (markdownIt: any, pluginOptions: any) => {
             try {
-                install(markdownIt, pluginOptions, known, compiled)
+                install(markdownIt, pluginOptions, known)
             } catch (error) {
                 console.warn("Cockpit: the inline tag highlighting could not be added to the note viewer", error)
             }
@@ -91,7 +93,7 @@ function readSetting(pluginOptions: any, known: any, key: string){
  * first, so it runs first), and it needs a task line's first text token whole - it turns `[ ] text` into a checkbox with the text as its label.    *
  * Wrapping after it keeps the label holding the whole line, chips included, so a click on the text still ticks the box as it always did.           *
  ***************************************************************************************************************************************************/
-function install(markdownIt: any, pluginOptions: any, known: any, compiled: any){
+function install(markdownIt: any, pluginOptions: any, known: any){
     if (pluginOptions && pluginOptions.bodyOnly === true) return
     if (readSetting(pluginOptions, known, SETTING_KEYS.enabled) !== true) return
     var patterns = {
@@ -178,6 +180,10 @@ function wrapTags(state: any, syntax: any, css: string){
  * something else in the source (a link, a bold run, an image), so the character before it is not whitespace; the default pattern's lookbehind      *
  * would otherwise read the token's start as the line's start and paint `**bold**#tag`, which the index does not keep. A sentinel that is neither   *
  * whitespace nor a word character stands in for that character during the scan and is cut off again.                                               *
+ *                                                                                                                                                  *
+ * segments() scans with parseBody's own scanTags, so a text token is read only up to SCAN_LIMIT characters and a tag running into that edge is     *
+ * left plain, as the index and the editor leave it; a token that starts mid-line counts from its own start, a small difference only on such a      *
+ * long line.                                                                                                                                       *
  ***************************************************************************************************************************************************/
 function wrapText(content: string, syntax: any, startsLine: boolean){
     var source = startsLine ? content : SENTINEL + content

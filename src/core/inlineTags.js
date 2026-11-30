@@ -602,14 +602,24 @@
 
     /** locateBoxLine *******************************************************************************************************************************
      * Which line a box may be WRITTEN into: stricter than locate, because a tick changes the user's note. The candidates are only the lines        *
-     * parseBody keeps (never a line in a code block, a comment or the front matter) that read `text` and carry a box. Line n wins when it is one;  *
-     * otherwise the one candidate there is; otherwise -1 - no candidate, or two or more alike, where guessing could tick Tuesday's copy of a      *
-     * Monday task or a snippet inside a fence - and the caller writes nothing and answers that the line has changed.                               *
+     * parseBody keeps (never a line in a code block, a comment or the front matter) that read `text` and carry a box, in line order.              *
+     *                                                                                                                                              *
+     * With `twin` ({ rank, count }: the list drew this line as the rank-th of count lines alike) the line numbers are not consulted at all, since *
+     * a line typed above moves them all: when the note still holds count such lines, the answer is the rank-th; otherwise the one candidate there *
+     * is; otherwise -1. Without a twin (the debug commands, an older caller): line n when it is a candidate, otherwise the one candidate there is, *
+     * otherwise -1. A -1 - no candidate, or several where guessing could tick Tuesday's copy of a Monday task or a snippet inside a fence - means *
+     * the caller writes nothing and answers that the line has changed.                                                                             *
      ***********************************************************************************************************************************************/
-    function locateBoxLine(body, syntax, n, text){
+    function locateBoxLine(body, syntax, n, text, twin){
         var wanted = String(text == null ? '' : text)
-        var start = Math.floor(Number(n))
         var candidates = parseBody(body, syntax).filter(function(line){ return line.box !== -1 && line.text === wanted })
+        var rank = twin ? Math.floor(Number(twin.rank)) : NaN
+        var count = twin ? Math.floor(Number(twin.count)) : NaN
+        if (Number.isFinite(rank) && Number.isFinite(count) && rank >= 0 && rank < count){
+            if (candidates.length === count) return candidates[rank].n
+            return candidates.length === 1 ? candidates[0].n : -1
+        }
+        var start = Math.floor(Number(n))
         for (var index = 0; index < candidates.length; index++){
             if (candidates[index].n === start) return start
         }

@@ -45,6 +45,9 @@ test.describe('Inline tags in notes (highlighting, open at the line, tick in the
   // The review's probe: the real task deleted, its copy left inside a fence. A tick must never land in the snippet.
   const FENCED_BODY = ['# Note', '```', '- [ ] @a call', '```', 'x', 'y'].join('\n');
   const QUICK_BODY = ['- [ ] one @Quick', 'between', '- [ ] two @Quick'].join('\n');
+  // The second review's case: the list drew "call Bob" at line 0; a line was typed above it before the tick, so 0 is now "new thing".
+  const BOB_BODY = ['- [ ] @a call Bob', 'end'].join('\n');
+  const BOB_MOVED = ['- [ ] @a new thing', BOB_BODY].join('\n');
 
   /** One request to Joplin's data API, with this profile's token; answers the parsed JSON, and throws on a refusal. */
   function apiJson(method: string, urlPath: string, body?: unknown): Promise<any> {
@@ -180,6 +183,8 @@ test.describe('Inline tags in notes (highlighting, open at the line, tick in the
       rich: RICH_BODY,
       fenced: FENCED_BODY,
       quick: QUICK_BODY,
+      bobClosed: BOB_BODY,
+      bobOpen: BOB_BODY,
     })) {
       const made = await apiJson('POST', '/notes', { title: `Inline ${key} ${stamp}`, body, parent_id: folder.id });
       ids[key] = made.id;
@@ -306,6 +311,25 @@ test.describe('Inline tags in notes (highlighting, open at the line, tick in the
     )) as any[];
     expect(results.map((result) => [result.ok, result.via, result.written])).toEqual([[true, 'api', true], [true, 'api', true]]);
     expect(await noteBody(ids.quick)).toBe(QUICK_BODY.replace(/- \[ \]/g, '- [x]'));
+  });
+
+  test('a tick with a stale line number ticks the line the list drew, on a closed note and in the open editor', async () => {
+    const { win } = joplin;
+    const ticked = BOB_MOVED.replace('- [ ] @a call Bob', '- [x] @a call Bob');
+    // Closed note: the data route.
+    await openNote(win, ids.highlight, HIGHLIGHT_BODY);
+    await apiJson('PUT', `/notes/${ids.bobClosed}`, { body: BOB_MOVED });
+    const closed = (await callPluginCommand(win, 'cockpit.debugSetInlineLineChecked', ids.bobClosed, 0, true, '@a call Bob', 0, 1)) as any;
+    expect([closed.ok, closed.via, closed.written]).toEqual([true, 'api', true]);
+    expect(await noteBody(ids.bobClosed)).toBe(ticked);
+    // Open note: the line typed above reaches the editor, then the tick goes in through the editor.
+    await openNote(win, ids.bobOpen, BOB_BODY);
+    await apiJson('PUT', `/notes/${ids.bobOpen}`, { body: BOB_MOVED });
+    await expect.poll(async () => (await editorState(win))?.text, { timeout: 30_000 }).toBe(BOB_MOVED);
+    const open = await callPluginCommand(win, 'cockpit.debugSetInlineLineChecked', ids.bobOpen, 0, true, '@a call Bob', 0, 1);
+    expect(open).toEqual({ ok: true, via: 'editor' });
+    expect((await editorState(win))?.text).toBe(ticked);
+    await expect.poll(async () => noteBody(ids.bobOpen), { timeout: 30_000 }).toBe(ticked);
   });
 
   test('the Rich Text round trip: a note changed and saved in the Rich Text editor holds no span and no style from Cockpit', async () => {

@@ -19,10 +19,10 @@
 /** Imports ****************************************************************************************************************************************/
 import joplin from "api"
 import { ContentScriptType } from "api/types"
-import { subscribeInlineTagSettings } from "../../core/inlineTagIndex"
+import { inlineSyntax, subscribeInlineTagSettings } from "../../core/inlineTagIndex"
 import { enableEditorRoute, openInlineLine, receiveLineBoxAnswer, setInlineLineChecked } from "../../core/inlineLineActions"
 import { isMobile } from "../../core/platform"
-import { getInlineTagColours, getInlineTagRegexSettings, isInlineTagsEnabledSetting } from "../../core/settings"
+import { getInlineTagColours, isInlineTagsEnabledSetting } from "../../core/settings"
 const InlineTags = require("../../core/inlineTags")
 
 /** Variable Setup *********************************************************************************************************************************/
@@ -54,9 +54,11 @@ export async function setupInlineTagScripts(){
 
 /** onInlineTagsEditorMessage ***********************************************************************************************************************
  * Answers the editor script. Two messages:                                                                                                         *
- *   { type: 'settings' }                              -> { enabled, regex, exclude, css }: the switch as it is now, the two patterns as typed (the *
- *                                                        script compiles them with the same compile() as the host), and cssFor's stylesheet of     *
- *                                                        the four colour pairs.                                                                    *
+ *   { type: 'settings' }                              -> { enabled, regex, exclude, css }: the switch as it is now, the two patterns as the host   *
+ *                                                        ACCEPTED them (inlineSyntax(): the sources compile() kept after its safety checks, so     *
+ *                                                        the script builds its RegExps from them and never judges a pattern a second time, which   *
+ *                                                        could come out otherwise on a slow moment; '' for no exclusion, null for no tags), and    *
+ *                                                        cssFor's stylesheet of the four colour pairs.                                             *
  *   { type: 'lineBoxSet', requestId, ok, reason? }    -> the editor's answer to a tick, handed to the tick that waits for it.                      *
  * Anything else is refused with { ok: false }. Nothing here throws: a rejected promise would only surface in the renderer as an unhandled          *
  * rejection, so a failure answers with the switch off, which leaves the editor without chips rather than broken.                                   *
@@ -67,8 +69,10 @@ export async function onInlineTagsEditorMessage(message: any){
         if (message.type === "settings"){
             var enabled = await isInlineTagsEnabledSetting()
             if (!enabled) return { enabled: false }
-            var patterns = await getInlineTagRegexSettings()
-            return { enabled: true, regex: patterns.tagRegex, exclude: patterns.excludeRegex, css: InlineTags.cssFor(await getInlineTagColours()) }
+            var syntax = inlineSyntax()
+            var regex = syntax && syntax.tag ? syntax.tag.source : null
+            var exclude = syntax && syntax.exclude ? syntax.exclude.source : ""
+            return { enabled: true, regex, exclude, css: InlineTags.cssFor(await getInlineTagColours()) }
         }
         if (message.type === "lineBoxSet") return receiveLineBoxAnswer(message)
         return { ok: false }
@@ -105,11 +109,13 @@ async function registerDebugCommands(){
     await joplin.commands.register({
         name: debugOpenInlineLineCommand,
         label: "Cockpit (dev): open an inline tag line",
-        execute: async (noteId: string, n: number, text?: string) => await openInlineLine(noteId, n, text),
+        execute: async (noteId: string, n: number, text?: string, rank?: number, count?: number) =>
+            await openInlineLine(noteId, n, text, rank === undefined ? undefined : { rank, count }),
     })
     await joplin.commands.register({
         name: debugSetInlineLineCheckedCommand,
         label: "Cockpit (dev): set an inline tag line's box",
-        execute: async (noteId: string, n: number, checked: boolean, text?: string) => await setInlineLineChecked(noteId, n, checked, text),
+        execute: async (noteId: string, n: number, checked: boolean, text?: string, rank?: number, count?: number) =>
+            await setInlineLineChecked(noteId, n, checked, text, rank === undefined ? undefined : { rank, count }),
     })
 }

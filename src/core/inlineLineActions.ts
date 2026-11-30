@@ -3,18 +3,20 @@
  * line's box inside the note. The panel's message handlers call these two functions and act on what they answer - the repaint and the toast are    *
  * the panel's (panel.ts owns both); this file writes the note, keeps the index right and reports what happened.                                    *
  *                                                                                                                                                  *
- *   openInlineLine(noteId, n, text?)                -> { ok: true, via: 'editor' }                  the editor's cursor is on the line             *
+ *   openInlineLine(noteId, n, text?, twin?)         -> { ok: true, via: 'editor' }                  the editor's cursor is on the line             *
  *                                                      { ok: true, via: 'open', reason? }           the note is open, without the jump             *
  *                                                      { ok: false, reason: 'failed' }              the note could not be opened                   *
- *   setInlineLineChecked(noteId, n, checked, text?) -> { ok: true, via: 'editor' }                  the open editor changed the box; Joplin saves  *
+ *   setInlineLineChecked(noteId, n, checked, text?, twin?)                                                                                         *
+ *                                                   -> { ok: true, via: 'editor' }                  the open editor changed the box; Joplin saves  *
  *                                                      { ok: true, via: 'api', written, storePath }  the body was written (or already so)          *
  *                                                      { ok: false, reason: 'line-changed' }        nothing written: the line is not in the note   *
  *                                                      { ok: false, reason: 'failed' }              nothing written: a read or the write failed    *
  *                                                                                                                                                  *
- * `n` is the line's 0-based index into body.split('\n') as the index stored it; `text` is the line's display text, taken from the index when the   *
- * caller does not pass it. A tick writes only a line the index would keep (locateBoxLine: line n, or the ONE kept line with that text and a box),  *
- * never a twin in a code block or the second of two identical tasks; a click may jump more leniently (locate). A line whose text is not known is   *
- * never written.                                                                                                                                   *
+ * `n` is the line's 0-based index into body.split('\n') as the index stored it; `text` is the line's display text as the list DREW it, taken from  *
+ * the index only when the caller passes none; `twin` ({ rank, count }) is the list's word that the line was the rank-th of count lines alike, so   *
+ * the line is found by what the user saw even when lines were added above it since the list was drawn (locateBoxLine). The panel passes both.      *
+ * A tick writes only a line the index would keep, never a twin in a code block or a guess between two identical tasks; a click may jump more       *
+ * leniently (locate). A line whose text is not known is never written.                                                                             *
  *                                                                                                                                                  *
  * WHY TWO ROUTES FOR THE TICK. A note open in the Markdown editor may hold typing Joplin has not saved yet; a body written through the data API    *
  * under it is either reloaded over that typing or, when the editor holds unsaved changes, silently overwritten by the editor's next save (Joplin's *
@@ -82,7 +84,7 @@ export function receiveLineBoxAnswer(message: any){
  * previous note - the jump is asked again every OPEN_RETRY_MS until OPEN_BUDGET_MS; a line that is not in the note any more ends the retries at    *
  * once. `reason` on an open without the jump says why: 'no-editor-route', 'rich-text', 'line-changed', 'wrong-note', 'no-editor'.                  *
  ***************************************************************************************************************************************************/
-export async function openInlineLine(noteId: string, n: number, text?: string){
+export async function openInlineLine(noteId: string, n: number, text?: string, twin?: { rank: number, count: number }){
     if (typeof noteId !== "string" || !noteId) return { ok: false, reason: "failed" }
     var line = lineNumber(n)
     var wanted = lineText(noteId, line, text)
@@ -97,7 +99,7 @@ export async function openInlineLine(noteId: string, n: number, text?: string){
     var deadline = Date.now() + OPEN_BUDGET_MS
     var last = null
     while (true){
-        last = await runEditorCommand("cockpitShowLine", { noteId, line, text: wanted })
+        last = await runEditorCommand("cockpitShowLine", Object.assign({ noteId, line, text: wanted }, twinOf(twin)))
         if (last && last.ok) return { ok: true, via: "editor" }
         if (last && last.reason === "line-changed") return { ok: true, via: "open", reason: "line-changed" }
         if (Date.now() + OPEN_RETRY_MS >= deadline) break
@@ -114,10 +116,11 @@ export async function openInlineLine(noteId: string, n: number, text?: string){
  * nothing to do. So the ticks of one note run in a chain, the editor route included, each starting when the one before has finished; a tick that   *
  * fails, or throws, answers 'failed' and the chain goes on. Ticks on different notes do not wait for each other.                                   *
  ***************************************************************************************************************************************************/
-export function setInlineLineChecked(noteId: string, n: number, checked: boolean, text?: string): Promise<any> {
+export function setInlineLineChecked(noteId: string, n: number, checked: boolean, text?: string,
+    twin?: { rank: number, count: number }): Promise<any> {
     if (typeof noteId !== "string" || !noteId) return Promise.resolve({ ok: false, reason: "failed" })
     var previous = tickChains.get(noteId) || Promise.resolve()
-    var result = previous.then(() => tickOnce(noteId, n, checked, text)).catch((error) => {
+    var result = previous.then(() => tickOnce(noteId, n, checked, text, twin)).catch((error) => {
         console.error("Cockpit: the inline line's tick failed", error)
         return { ok: false, reason: "failed" }
     })
@@ -136,7 +139,8 @@ export function setInlineLineChecked(noteId: string, n: number, checked: boolean
  *    once.                                                                                                                                         *
  * 2. The data route (tickThroughData).                                                                                                             *
  ***************************************************************************************************************************************************/
-async function tickOnce(noteId: string, n: number, checked: boolean, text?: string){
+async function tickOnce(noteId: string, n: number, checked: boolean, text?: string, twin?: { rank: number, count: number }){
+    var position = twinOf(twin)
     var line = lineNumber(n)
     var wanted = lineText(noteId, line, text)
     if (wanted === null){
@@ -145,7 +149,7 @@ async function tickOnce(noteId: string, n: number, checked: boolean, text?: stri
         return { ok: false, reason: "line-changed" }
     }
     if (await noteInMarkdownEditor(noteId)){
-        var answer = await tickInEditor(noteId, line, wanted, !!checked)
+        var answer = await tickInEditor(noteId, line, wanted, !!checked, position)
         if (answer && answer.ok){
             try {
                 inlineIndex().patchBox(noteId, line, !!checked)
@@ -159,12 +163,12 @@ async function tickOnce(noteId: string, n: number, checked: boolean, text?: stri
             return { ok: false, reason: "line-changed" }
         }
     }
-    return await tickThroughData(noteId, line, wanted, !!checked)
+    return await tickThroughData(noteId, line, wanted, !!checked, position)
 }
 
 /** tickThroughData *********************************************************************************************************************************
- * Step 2 of the tick: the body is read fresh, the line found with locateBoxLine (line n, or the one kept line with that text and a box), setBox    *
- * gives it with its one box character changed, and ONE bracketed PUT writes the body back - startOwnWrite before the read, setNoteContent's        *
+ * Step 2 of the tick: the body is read fresh, the line found with locateBoxLine (the rank-th of the lines alike, or line n, or the one such line), *
+ * setBox gives it with its one box character changed, and ONE bracketed PUT writes the body back - startOwnWrite before the read, setNoteContent's *
  * applyLocalWrite with the PUT, noteBodyWritten after it, as the panel's own writes do (applyTodoChecked), so the index has the new box before the *
  * feed row arrives. The body written differs from the body read in exactly one character.                                                          *
  *                                                                                                                                                  *
@@ -176,7 +180,7 @@ async function tickOnce(noteId: string, n: number, checked: boolean, text?: stri
  * list stops drawing a line that is gone, and the answer is 'line-changed'. A line already in that state writes nothing either and answers ok with *
  * written: false. `storePath` is startOwnWrite's answer: whether the panel repaints from the store (showOwnWrite) or as an off-store write does.   *
  ***************************************************************************************************************************************************/
-async function tickThroughData(noteId: string, line: number, text: string, checked: boolean){
+async function tickThroughData(noteId: string, line: number, text: string, checked: boolean, position: any){
     var storePath = false
     try {
         storePath = await startOwnWrite([noteId])
@@ -188,7 +192,7 @@ async function tickThroughData(noteId: string, line: number, text: string, check
         var note = await readNote(noteId)
         if (!note) return { ok: false, reason: "failed" }
         var lines = note.body.split("\n")
-        var at = InlineTags.locateBoxLine(note.body, inlineSyntax(), line, text)
+        var at = InlineTags.locateBoxLine(note.body, inlineSyntax(), line, text, position.rank === undefined ? undefined : position)
         var changed = at < 0 ? null : InlineTags.setBox(lines[at], checked)
         if (changed === null){
             offerFreshBody(noteId, note)
@@ -220,7 +224,7 @@ async function tickThroughData(noteId: string, line: number, text: string, check
  * Step 1 of the tick: asks the editor script to set the box, and resolves with the first answer to arrive - the command's return value or the      *
  * script's lineBoxSet message - or with null after EDITOR_ANSWER_TIMEOUT_MS. Whatever comes later is dropped, so the data route runs at most once. *
  ***************************************************************************************************************************************************/
-function tickInEditor(noteId: string, line: number, text: string, checked: boolean): Promise<any> {
+function tickInEditor(noteId: string, line: number, text: string, checked: boolean, position: any): Promise<any> {
     var requestId = `tick-${Date.now()}-${++requestCounter}`
     return new Promise((resolve) => {
         var settled = false
@@ -234,7 +238,7 @@ function tickInEditor(noteId: string, line: number, text: string, checked: boole
         }
         timer = realSetTimeout(() => settle(null), EDITOR_ANSWER_TIMEOUT_MS)
         pendingTicks.set(requestId, settle)
-        runEditorCommand("cockpitSetLineBox", { noteId, line, text, checked, requestId })
+        runEditorCommand("cockpitSetLineBox", Object.assign({ noteId, line, text, checked, requestId }, position))
             .then((answer) => { if (answer) settle(answer) })
     })
 }
@@ -273,6 +277,17 @@ async function markdownEditorShown(){
     } catch (error) {
         return false
     }
+}
+
+/** twinOf ******************************************************************************************************************************************
+ * The list's { rank, count } as the editor commands and locateBoxLine take it: whole numbers with 0 <= rank < count, or {} when the caller gave    *
+ * none (or nonsense), which leaves the line-number rule.                                                                                           *
+ ***************************************************************************************************************************************************/
+function twinOf(twin: any): any {
+    if (!twin || typeof twin !== "object") return {}
+    var rank = Math.floor(Number(twin.rank))
+    var count = Math.floor(Number(twin.count))
+    return Number.isFinite(rank) && Number.isFinite(count) && rank >= 0 && rank < count ? { rank, count } : {}
 }
 
 /** lineText ****************************************************************************************************************************************

@@ -4,10 +4,11 @@
  * the two editor halves of the panel's line actions live here: putting the cursor on a line (cockpitShowLine) and setting a line's box inside the  *
  * open note (cockpitSetLineBox).                                                                                                                   *
  *                                                                                                                                                  *
- * WHAT IS HIGHLIGHTED, and why it agrees with the index: the tag pattern is compiled by compile() from the same two settings the host compiles,    *
- * the exclude pattern is tested on the LOWERCASED tag as parseBody does, and a tag inside code (fenced, indented, inline), an HTML comment or the  *
- * front matter is left plain. The editor knows those contexts from its own syntax tree (Lezer's FencedCode, CodeBlock, InlineCode, Comment,        *
- * CommentBlock, and Joplin's FrontMatter nodes), which is what Inline Tag Navigator does too and what keeps a keystroke from re-reading the note.  *
+ * WHAT IS HIGHLIGHTED, and why it agrees with the index: the tag and exclude patterns are the very sources the host's compile() accepted, a line   *
+ * is read only up to SCAN_LIMIT characters as parseBody reads it, the exclude pattern is tested on the LOWERCASED tag as parseBody does, and a tag *
+ * inside code (fenced, indented, inline), an HTML comment or the front matter is left plain. The editor knows those contexts from its own syntax   *
+ * tree (Lezer's FencedCode, CodeBlock, InlineCode, Comment, CommentBlock, and Joplin's FrontMatter nodes), which is what Inline Tag Navigator does *
+ * too and what keeps a keystroke from re-reading the note.                                                                                         *
  *                                                                                                                                                  *
  * WHAT IT COSTS: decorations are made for the visible ranges only (CodeMirror's MatchDecorator), rebuilt when the document or its syntax tree      *
  * changes - typing the third backtick of a fence turns every line below into code - and otherwise patched as the view scrolls. Nothing at all runs *
@@ -113,6 +114,9 @@ function highlighter(cmView: any, cmLanguage: any, syntax: any){
             try {
                 var label = match[0]
                 if (!label) return
+                // parseBody reads only the first SCAN_LIMIT characters of a line, and drops a tag that runs into that edge: so does the editor.
+                var line = view.state.doc.lineAt(from)
+                if (line.length > InlineTags.SCAN_LIMIT && from - line.from + label.length >= InlineTags.SCAN_LIMIT) return
                 if (syntax.exclude && syntax.exclude.test(label.toLowerCase())) return
                 if (isSkippedContext(cmLanguage, view.state, from)) return
                 add(from, from + label.length, marks[InlineTags.kindOf(label)] || marks["other"])
@@ -182,22 +186,48 @@ function applyStyle(view: any, css: string){
 }
 
 /** boxLine / jumpLine ******************************************************************************************************************************
- * Which line of the editor's text a request means. A tick may write only a line the index would keep: boxLine is locateBoxLine (line n when it is  *
- * a kept line with that text and a box, else the ONE such line, else -1), so a twin inside a code block or the second of two identical tasks is    *
- * never ticked. A jump loses nothing when it lands on a twin, so jumpLine tries the same first and then locate (the nearest line that reads the    *
- * same); without a text from the host it takes the line number while it exists. -1 means nothing is done.                                          *
+ * Which line of the editor's text a request means. A tick may write only a line the index would keep: boxLine is locateBoxLine - with the list's   *
+ * twin position (request.rank of request.count lines alike) the rank-th such line while there are still count of them, without it line n when it   *
+ * is one, else the ONE such line, else -1 - so a twin inside a code block, a guess between two identical tasks or a line that only took over the   *
+ * number is never ticked. A jump loses nothing when it lands on a twin, so jumpLine tries the same first and then locate (the nearest line that    *
+ * reads the same); without a text from the host it takes the line number while it exists. -1 means nothing is done.                                *
  ***************************************************************************************************************************************************/
 function boxLine(view: any, syntax: any, request: any): number {
     if (!syntax || typeof request.text !== "string") return -1
-    return InlineTags.locateBoxLine(view.state.doc.toString(), syntax, request.line, request.text)
+    return InlineTags.locateBoxLine(view.state.doc.toString(), syntax, request.line, request.text, twinOf(request))
+}
+
+// The twin position a request carries, or undefined when it carries none.
+function twinOf(request: any){
+    return request.rank === undefined || request.rank === null ? undefined : { rank: request.rank, count: request.count }
 }
 
 function jumpLine(view: any, syntax: any, request: any): number {
     var lines = view.state.doc.toJSON()
     var line = Math.floor(Number(request.line))
     if (typeof request.text !== "string") return Number.isFinite(line) && line >= 0 && line < lines.length ? line : -1
-    var strict = syntax ? InlineTags.locateBoxLine(lines.join("\n"), syntax, line, request.text) : -1
+    var strict = syntax ? InlineTags.locateBoxLine(lines.join("\n"), syntax, line, request.text, twinOf(request)) : -1
     return strict >= 0 ? strict : InlineTags.locate(lines, Number.isFinite(line) ? line : 0, request.text)
+}
+
+/** acceptedSyntax **********************************************************************************************************************************
+ * The syntax from the host's answer. The host sends the pattern sources compile() ACCEPTED (inlineSyntax() in the plugin), so they are built as    *
+ * they are, without a second safety probe here: a probe is timed, and a slow moment in the editor could make it refuse a pattern the host took, or *
+ * the reverse, and the editor would then paint other tags than the index holds. A source that does not build (no lookbehind in an old engine)      *
+ * gives no tags, as compile() would; null means the host has no tag pattern.                                                                       *
+ ***************************************************************************************************************************************************/
+function acceptedSyntax(answer: any){
+    var build = (source: any, flags: string) => {
+        if (typeof source !== "string" || source === "") return null
+        try {
+            return new RegExp(source, flags)
+        } catch (error) {
+            return null
+        }
+    }
+    var tag = build(answer.regex, "g")
+    if (!tag) return null
+    return { tag, exclude: build(answer.exclude, ""), key: "", problems: [] }
 }
 
 /** The plugin entry point: Joplin calls the default export with the context, then calls plugin() once per editor MOUNT. */
@@ -260,7 +290,7 @@ function mount(context: InlineTagsEditorContext, editorControl: InlineTagsEditor
     var applySettings = (answer: any) => {
         if (!connected()) return
         var on = !!(answer && answer.enabled)
-        var syntax = on ? InlineTags.compile({ tagRegex: answer.regex, excludeRegex: answer.exclude }) : null
+        var syntax = on ? acceptedSyntax(answer) : null
         currentSyntax = syntax
         applyStyle(view, on ? answer.css : "")
         view.dispatch({ effects: compartment.reconfigure(highlighter(cmView, cmLanguage, syntax)) })
