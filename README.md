@@ -145,6 +145,26 @@ Beside the notebook dropdown sit four one-press filters. The first shows or hide
 
 How items sharing a due time — and the Notes group — are ordered is a profile setting, set in the profile editor: by title (natural, case-insensitive), by updated or by created date, ascending or descending.
 
+## Inline tags
+
+Tags can also be written inside a note's lines, the way the [Inline Tag Navigator](https://github.com/alondmnt/joplin-plugin-tag-navigator) plugin reads them: `- [ ] +AB //2026-11-30 @Atendee #Project Task description` carries the tags `+AB`, `//2026-11-30`, `@Atendee` and `#Project`, a date and an open box. With **Inline tags** switched on in the settings (off by default, per device), Cockpit reads those lines in the background, makes them search terms, draws them under their notes in the list, and highlights the tags in the note itself. Tags inside code spans, code blocks, HTML comments and a front-matter block are left out, and so are issue numbers and hex colours (`#123`, `#c0ffee`); each line carries only its own tags. What counts as a tag, what is left out, and the colours of the four kinds (`#`, `@`, `+`, `//`) are settings too, and travel with the settings note.
+
+**Search terms.** Typed into the search field, these are answered from Cockpit's own reading of the lines and never sent to Joplin:
+
+- `@Slava`, `+AB`, `#Project` — a line carrying the tag; `#Project` also matches `#Project/Sub`, and case does not matter. Several terms mean the same line (`@Slava +AB`); after `any:1`, any of them. `-@Slava` leaves such lines out.
+- `from:2026-12-01`, `to:2026-12-31` — a line with a `//date` inside the range, both days included. `today`, `tomorrow`, `yesterday`, `day+7` and `day-7` work too.
+- `box:0`, `box:1` — a line with an open box, or a ticked one.
+
+Typing `@`, `+` or `#` opens the list of names Cockpit has read, each with how many lines carry it; mark several with Ctrl+click, as for `tag:`. Anything else in the field still goes to Joplin as before. While a term is typed, the list narrows to the notes and to-dos with a matching line, and every row drawn has its matching lines under it: type `@Slava` and your ordinary list becomes Slava's lines, under their notes and to-dos.
+
+**The button.** A hash-sign button beside the quick filters shows the lines that carry a date without anything typed: each is drawn on its day under its note's name — overdue ones under **Overdue** — so a note with dates on three days is on three days. A line without a box is drawn only for today and later, since it is not a task; a ticked line follows the completed-to-dos filter. Released, the list is the ordinary one. The button's state belongs to the profile like the quick filters: pressing it marks the profile with an asterisk, and **Save view into** keeps it. The profile editor has the same switch, "Show dated inline tag lines on their days".
+
+A line is drawn under its note's row, indented to the title, without the notebook pill, wrapped to at most three lines, with its tags highlighted and its box, when it has one, as a small blue square. Several lines under one row are sorted alphabetically. When a line belongs to a day or a group its note has no row in, the note gets a row there just for its lines — so a note the profile hides, or one older than the newest thousand, comes along with its lines; the notebook filter, excluded notebooks, the rest of the search and the checkbox filters still hide it. At most 50 lines are drawn under one row and 1,500 in all.
+
+**Click and tick.** A click on a line opens its note; in the Markdown editor on desktop the cursor lands on that very line, which flashes. A click on the box ticks or unticks it in the note — in the open editor when the note is there (so Ctrl+Z undoes it), otherwise written into the note directly. If the line has changed in the note since Cockpit read it, nothing is written and the panel says so.
+
+Desktop only: the jump to the line (on Android, and in the Rich Text editor, the note opens at its top). Turning **Inline tags** on or off takes effect at once in the panel; the highlighting in notes changes after Joplin restarts, because Joplin registers editor scripts only at startup.
+
 ## Selecting rows, and the row menu
 
 On desktop, Ctrl+click adds a row and Shift+click takes a range. A selection can mix to-dos and regular notes freely — a to-do is a note, so every batch action applies to both. With several rows selected, Escape leaves exactly one selected, the last row you actually selected, rather than clearing the lot; and it reaches the selection only when nothing else is open, since a menu, dropdown or suggestion list wins Escape first.
@@ -301,6 +321,7 @@ Cockpit's settings live in Joplin's own Settings › Plugins › Cockpit.
 - **New note and New to-do: click** — what a click on either create button does: "Create and open in the editor" (the default), "Create and open in a new window" or "Jot". See [Notebooks and notes](#notebooks-and-notes) and [Works with Jot](#works-with-jot). Per device, so the settings note does not carry it. Desktop only: on mobile a tap always creates and opens.
 - **New note and New to-do: right-click** — the same three for a right-click on either button, "Jot" by default. Per device and desktop only, like the click.
 - **New to-do: due on the selected day** — on, the New to-do button creates its to-do due on the day selected in the panel (today when none is), at the day start time, and every view except Basic lets you select a day by clicking its heading; off, the button creates a to-do without a due date and only the month view has a selected day. Off by default. Per device. See [Due dates](#due-dates).
+- **Inline tags**, its tag and exclude patterns and the four tag colours — see [Inline tags](#inline-tags). The switch is per device; the patterns and colours travel with the settings note.
 - **Pinning a note** — what Pin in the row menu does: "Cockpit's Pinned section" (the default), "The Note Tabs plugin" or "Both". The pinned ids themselves are kept per device. On Android the Pinned section is used whatever this says. See [Selecting rows, and the row menu](#selecting-rows-and-the-row-menu).
 
 ## On Android
@@ -315,7 +336,7 @@ Android can restart the panel's webview under load, so Cockpit keeps the scroll 
 
 Settings sync is set up on Android exactly as it is on desktop, in the same one field: open Settings › Plugins › Cockpit and type `Joplin Cockpit Plugin Settings` into **Settings note**. If a desktop device made the note already, sync first so it is here to be found; if not, the phone makes it.
 
-Desktop-only: Ctrl/Shift multi-select and the batch actions that follow from it, double-click to open in a new window, the create buttons' right-click, their two settings and Quick edit…, custom panel CSS, the note-toolbar button, and the Ctrl+Shift+H shortcut that toggles the panel.
+Desktop-only: Ctrl/Shift multi-select and the batch actions that follow from it, double-click to open in a new window, the create buttons' right-click, their two settings and Quick edit…, custom panel CSS, the note-toolbar button, the Ctrl+Shift+H shortcut that toggles the panel, and the jump to an inline tag's line (on Android a tap on the line opens the note, and a tap on its box ticks it in the note).
 
 ## Commands for other plugins
 
@@ -346,7 +367,7 @@ If this plugin is useful to you, support the work: [GitHub Sponsors](https://git
 
 ## Credits
 
-Cockpit began as a fork of [Agenda](https://github.com/TheScriptingGuy/Joplin-Agenda-Plugin) by BeatLink and TheScriptingGuy (MIT). The panel, dialogs, and most behaviour have since been reworked, but the profile system and overview notes trace back to their work. The idea of aggregating all your scattered work into one live view came from the [Inline Tag Navigator](https://github.com/alondmnt/joplin-plugin-tag-navigator) plugin by alondmnt, though Cockpit built it on Joplin's core to-do functionality rather than inline tag syntax.
+Cockpit began as a fork of [Agenda](https://github.com/TheScriptingGuy/Joplin-Agenda-Plugin) by BeatLink and TheScriptingGuy (MIT). The panel, dialogs, and most behaviour have since been reworked, but the profile system and overview notes trace back to their work. The idea of aggregating all your scattered work into one live view came from the [Inline Tag Navigator](https://github.com/alondmnt/joplin-plugin-tag-navigator) plugin by alondmnt, though Cockpit built it on Joplin's core to-do functionality rather than inline tag syntax. Since 2.12 Cockpit reads inline tags as well: their syntax, the default patterns and colours, and the rule for which indented lines are code come from Inline Tag Navigator by Alon Diament (MIT), and the code ported from it carries its copyright notice.
 
 ## License
 

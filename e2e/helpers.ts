@@ -262,6 +262,8 @@ export interface ProfileFields {
   notesOnCreated?: boolean;
   notesOnUpdated?: boolean;
   noDueDatesAtEnd?: boolean;
+  /** The header button "Dated inline tag lines" (2.12), in the editor's "Inline tags" fieldset. */
+  showInlineLines?: boolean;
 }
 
 /** Find the iframe hosting the profile editor dialog, which is identified by its name field. */
@@ -328,6 +330,7 @@ async function fillProfileForm(frame: Frame, fields: ProfileFields): Promise<voi
   if (fields.noDueDatesAtEnd != null) {
     await setCheckbox('#noDueDatesAtEndCheckbox', fields.noDueDatesAtEnd);
   }
+  if (fields.showInlineLines != null) await setCheckbox('#showInlineLinesCheckbox', fields.showInlineLines);
 }
 
 /** Open the panel's profile dropdown menu (a custom widget, not a native `<select>`). */
@@ -899,4 +902,55 @@ export async function screenshotDialog(
     height: Math.min(viewport.height - y, Math.ceil(bottom + pad) - y),
   };
   await win.screenshot({ path: filePath, clip });
+}
+
+/**
+ * The header button "Dated inline tag lines" (2.12): 'true' or 'false' as its aria-pressed says, or null while it is not drawn (the Inline tags
+ * setting off).
+ */
+export async function inlineLinesButtonState(win: Page): Promise<string | null> {
+  const frame = await agendaPanel(win);
+  const button = frame.locator('#inlineLines .quick-filter[data-filter="inlineLines"]');
+  if (!(await button.count())) return null;
+  return button.getAttribute('aria-pressed');
+}
+
+/** Presses the header button "Dated inline tag lines" and waits for the panel to draw the other state. */
+export async function toggleInlineLinesButton(win: Page): Promise<void> {
+  const before = await inlineLinesButtonState(win);
+  const frame = await agendaPanel(win);
+  await frame.locator('#inlineLines .quick-filter[data-filter="inlineLines"]').click();
+  await expect.poll(() => inlineLinesButtonState(win), { timeout: 30_000 }).toBe(before === 'true' ? 'false' : 'true');
+}
+
+/**
+ * The list as the inline-tag lines draw it (2.12): each group heading with its rows in order, each row as its kind ('todo', 'note', or 'carrier'
+ * for a row drawn only so its lines have somewhere to hang), its title as drawn and the text of the lines under it. Rows before the first heading
+ * are under ''. The read-only peek and the Pinned section are left out.
+ */
+export async function inlineLinesByGroup(win: Page): Promise<Record<string, { kind: string; title: string; id: string; lines: string[] }[]>> {
+  const frame = await agendaPanel(win);
+  return frame.evaluate(() => {
+    const out: Record<string, { kind: string; title: string; id: string; lines: string[] }[]> = {};
+    let heading = '';
+    const walk = (container: Element) => {
+      for (const element of Array.from(container.children)) {
+        if (element.closest('.outside-results, .pinned-section')) continue;
+        if (element.tagName === 'SECTION') { walk(element); continue; }
+        if (element.tagName === 'H2') { heading = (element.textContent || '').trim(); continue; }
+        const row = element as HTMLElement;
+        if (row.classList.contains('todo')) {
+          const kind = row.classList.contains('-carrier') ? 'carrier' : row.dataset.todoId ? 'todo' : 'note';
+          (out[heading] = out[heading] || []).push({ kind, id: row.dataset.todoId || row.dataset.noteId || '', title: (row.querySelector('.todo-title')?.textContent || '').trim(), lines: [] });
+        } else if (row.classList.contains('inline-lines')) {
+          const rows = out[heading] || [];
+          const host = rows[rows.length - 1];
+          if (host) host.lines = Array.from(row.querySelectorAll('.inline-line-text')).map((line) => (line.textContent || '').trim());
+        }
+      }
+    };
+    const list = document.querySelector('.todos');
+    if (list) walk(list);
+    return out;
+  });
 }
