@@ -13,9 +13,13 @@ import { EXCLUDED_NOTEBOOKS_KEY, EXCLUDED_NOTEBOOK_IDS_KEY, canonicalTextForStor
 import { getNotebookMap, invalidateNotebookMap, invalidateResultCaches } from "./joplin"
 import { dropUnshowableNotebookFilter } from "../ui/panel/panel"
 import { isSettingsNoteConnected, onSettingsNoteReferenceChanged, scheduleSettingsNoteWrite } from "./settingsSync"
+import { notifyInlineTagSettingsChanged } from "./inlineTagIndex"
+import { sanitizeColor } from "./theme"
 // The synced key list lives with the note format it belongs to (src/core/settingsNote.js, pure and harness-tested), so
 // the handler below and the payload builder can never drift apart on which settings actually travel.
 const { SYNCED_SETTING_KEYS } = require("./settingsNote")
+// The inline-tag rules (2.12): their defaults are the registered values below, and the colour pair is split by the same rule the content scripts use.
+const InlineTags = require("./inlineTags")
 
 /** Variable Setup *********************************************************************************************************************************/
 export const customCssSettingKey = "customCss"
@@ -28,6 +32,25 @@ export const createButtonRightClickSettingKey = "createButtonRightClick"
 /** Pin (2.11), both per device: what Pin in the row menu does, and Cockpit's own pins - see getPinTarget and getPinnedNoteIds below. */
 export const pinTargetSettingKey = "pinTarget"
 export const pinnedNoteIdsSettingKey = "pinnedNoteIds"
+/** Inline tags (2.12): the switch is per device; the two patterns and the four chip colours travel in the settings note. See getInlineTagRegexSettings,
+ * getInlineTagColours and src/core/inlineTags.js, which reads them. */
+export const inlineTagsSettingKey = "inlineTags"
+export const inlineTagRegexSettingKey = "inlineTagRegex"
+export const inlineTagExcludeRegexSettingKey = "inlineTagExcludeRegex"
+export const inlineTagColorHashSettingKey = "inlineTagColorHash"
+export const inlineTagColorAtSettingKey = "inlineTagColorAt"
+export const inlineTagColorPlusSettingKey = "inlineTagColorPlus"
+export const inlineTagColorSlashSettingKey = "inlineTagColorSlash"
+/** The seven inline-tag keys: a change to any of them reaches the inline-tag modules (notifyInlineTagSettingsChanged) and redraws the panel. */
+export const inlineTagSettingKeys = [
+	inlineTagsSettingKey,
+	inlineTagRegexSettingKey,
+	inlineTagExcludeRegexSettingKey,
+	inlineTagColorHashSettingKey,
+	inlineTagColorAtSettingKey,
+	inlineTagColorPlusSettingKey,
+	inlineTagColorSlashSettingKey,
+]
 /** Whether New to-do sets a due date (2.11): the day selected in the panel, else today, at the day start time. Per device; see isNewTodoDueOnSelectedDay. */
 export const newTodoDueOnSelectedDaySettingKey = "newTodoDueOnSelectedDay"
 export const gestureTraceSettingKey = "gestureTrace"
@@ -72,6 +95,21 @@ const pinTargetOptions = {
 	cockpit: "Cockpit's Pinned section",
 	noteTabs: "The Note Tabs plugin",
 	both: "Both",
+}
+
+/** Inline tags (2.12): the colour setting of each tag kind, and the help text the four share. */
+const inlineTagColourSettingKeys = {
+	hash: inlineTagColorHashSettingKey,
+	at: inlineTagColorAtSettingKey,
+	plus: inlineTagColorPlusSettingKey,
+	slash: inlineTagColorSlashSettingKey,
+}
+const inlineTagColourDescription = "The background colour and the text colour of these tags in the panel and in notes, separated by a space (e.g. #3f5566 #aebfcd, or rgb(63, 85, 102) white). A missing colour takes the default."
+
+// A kind's registered default, "<background> <text>", from the owner's colours in the rules module.
+function defaultInlineTagColour(kind){
+	var pair = InlineTags.DEFAULT_COLOURS[kind]
+	return pair.background + " " + pair.text
 }
 
 /** The theme settings that, when changed, need the panel re-rendered. */
@@ -211,6 +249,62 @@ export async function setupSettings(){
 			public: false,
 			section: 'section',
 		},
+		[inlineTagsSettingKey]: {
+			label: "Inline tags",
+			description: "Reads tags written inside note lines, such as +AB, //2026-11-30, @Name and #Project in \"- [ ] +AB //2026-11-30 @Name #Project Task\": they become search terms in Cockpit (@name, +name, #name, from:, to:, box:0, box:1), their lines can be shown under their notes in the list, and the tags are highlighted in notes. Tags inside code, code blocks, HTML comments and the front matter are left out. Per device. The highlighting in notes takes effect after Joplin restarts, since Joplin registers editor scripts only at startup.",
+			value: false,
+			type: SettingItemType.Bool,
+			public: true,
+			section: 'section',
+		},
+		[inlineTagRegexSettingKey]: {
+			label: "Inline tags: tag pattern (regular expression)",
+			description: "What counts as an inline tag. The default reads #, @, + and // tags that start a line or follow a space. Empty means the default; a pattern that does not compile or could run away on a long line is ignored and the default is used.",
+			value: InlineTags.DEFAULT_TAG_REGEX,
+			type: SettingItemType.String,
+			public: true,
+			section: 'section',
+		},
+		[inlineTagExcludeRegexSettingKey]: {
+			label: "Inline tags: exclude pattern (regular expression)",
+			description: "Tags matching this pattern are not inline tags. It is tested on the tag in lower case; the default leaves out issue numbers (#123) and hex colours (#c0ffee). Empty excludes nothing.",
+			value: InlineTags.DEFAULT_EXCLUDE_REGEX,
+			type: SettingItemType.String,
+			public: true,
+			section: 'section',
+		},
+		[inlineTagColorHashSettingKey]: {
+			label: "Inline tags: # colours",
+			description: inlineTagColourDescription,
+			value: defaultInlineTagColour("hash"),
+			type: SettingItemType.String,
+			public: true,
+			section: 'section',
+		},
+		[inlineTagColorAtSettingKey]: {
+			label: "Inline tags: @ colours",
+			description: inlineTagColourDescription,
+			value: defaultInlineTagColour("at"),
+			type: SettingItemType.String,
+			public: true,
+			section: 'section',
+		},
+		[inlineTagColorPlusSettingKey]: {
+			label: "Inline tags: + colours",
+			description: inlineTagColourDescription,
+			value: defaultInlineTagColour("plus"),
+			type: SettingItemType.String,
+			public: true,
+			section: 'section',
+		},
+		[inlineTagColorSlashSettingKey]: {
+			label: "Inline tags: // colours",
+			description: inlineTagColourDescription,
+			value: defaultInlineTagColour("slash"),
+			type: SettingItemType.String,
+			public: true,
+			section: 'section',
+		},
 		[newTodoDueOnSelectedDaySettingKey]: {
 			label: "New to-do: due on the selected day",
 			description: "On: a to-do created from the New to-do button or from a heading's menu is due on the day selected in the panel, at the day start time; today when no day is selected. Every view except Basic then lets you select a day by clicking its heading (the Month view's day picker as before). Off: the button creates a to-do without a due date, and only the Month view has a selected day.",
@@ -242,7 +336,7 @@ export async function setupSettings(){
 		},
 		[settingsNoteIdSettingKey]: {
 			label: "Settings note",
-			description: "Type Joplin Cockpit Plugin Settings here. Cockpit creates that note if it does not exist yet, or connects to it if it has already synced in from another device - so on a second device, sync first, then type the same title. A note id or link also works. Once connected, the field shows the note as Name (id), the brackets holding the note's full id: that is how Cockpit tells two notes of the same name apart. Leave empty to keep everything on this device. Synced: profiles, custom panel CSS, theme colours, completed-to-do style, day start time and excluded notebooks. Per device: font and circle sizes, refresh interval, toolbar button, title-bar options, the New note and New to-do buttons and which profile is selected.",
+			description: "Type Joplin Cockpit Plugin Settings here. Cockpit creates that note if it does not exist yet, or connects to it if it has already synced in from another device - so on a second device, sync first, then type the same title. A note id or link also works. Once connected, the field shows the note as Name (id), the brackets holding the note's full id: that is how Cockpit tells two notes of the same name apart. Leave empty to keep everything on this device. Synced: profiles, custom panel CSS, theme colours, completed-to-do style, day start time, excluded notebooks and the inline tag patterns and colours. Per device: font and circle sizes, refresh interval, toolbar button, title-bar options, the New note and New to-do buttons, the Inline tags switch and which profile is selected.",
 			value: "",
 			type: SettingItemType.String,
 			public: true,
@@ -400,6 +494,9 @@ export async function setupSettings(){
 		// The selected-day switch (2.11) decides whether the headings of the list and week views take a click and show the selection, so a
 		// change redraws the panel.
 		if (keys.includes(newTodoDueOnSelectedDaySettingKey)) await refreshInterfaces()
+		// Inline tags (2.12): the modules that read the seven settings hear of the change first (the index's cached switch and compiled syntax, and
+		// whoever subscribed), then the panel is redrawn on the new state - its markup carries the header button and the chip colours.
+		if (keys.some(key => inlineTagSettingKeys.includes(key))){ await notifyInlineTagSettingsChanged(keys); await refreshInterfaces() }
 		// The user edited the visible "Excluded notebooks" names field: resolve the names to ids (the source
 		// of truth), rewrite the field to the canonical resolved titles, and re-render everything so the
 		// exclusion takes effect at once.
@@ -692,6 +789,44 @@ export async function getPinnedNoteIds(): Promise<string[]> {
 export async function setPinnedNoteIds(ids: string[]){
 	await joplin.settings.setValue(pinnedNoteIdsSettingKey, JSON.stringify(ids || []))
 }
+
+/** isInlineTagsEnabledSetting (2.12) **************************************************************************************************************
+ * Whether inline tags are on for this device. Off by default, and off must cost nothing beyond this one read (brief 2.12, section 0).				*
+ ***************************************************************************************************************************************************/
+export async function isInlineTagsEnabledSetting(){
+	return !!(await joplin.settings.value(inlineTagsSettingKey))
+}
+
+/** getInlineTagRegexSettings (2.12) ****************************************************************************************************************
+ * The two patterns as the user typed them, in the shape compile() in src/core/inlineTags.js takes: { tagRegex, excludeRegex }. A value that is not	*
+ * there reads as an empty string, which compile() turns into the default tag pattern and into no exclusion; validating them is compile's job.		*
+ ***************************************************************************************************************************************************/
+export async function getInlineTagRegexSettings(){
+	var tagRegex = await joplin.settings.value(inlineTagRegexSettingKey)
+	var excludeRegex = await joplin.settings.value(inlineTagExcludeRegexSettingKey)
+	return {
+		tagRegex: tagRegex === undefined || tagRegex === null ? "" : String(tagRegex),
+		excludeRegex: excludeRegex === undefined || excludeRegex === null ? "" : String(excludeRegex),
+	}
+}
+
+/** getInlineTagColours (2.12) **********************************************************************************************************************
+ * The four chip colour pairs, { hash, at, plus, slash }, each { background, text }. A setting holds "<background> <text>"; the halves are split	*
+ * outside parentheses (so an rgb() value with spaces stays one colour), each goes through sanitizeColor as the theme's colours do, and a half that	*
+ * is missing or sanitises to nothing takes the owner's default - so a stray value can never break out of the stylesheet or leave a chip unreadable.	*
+ ***************************************************************************************************************************************************/
+export async function getInlineTagColours(){
+	var colours = {}
+	for (var kind of Object.keys(inlineTagColourSettingKeys)){
+		var halves = InlineTags.splitColourPair(String(await joplin.settings.value(inlineTagColourSettingKeys[kind]) || ""))
+		var fallback = InlineTags.DEFAULT_COLOURS[kind]
+		colours[kind] = { background: sanitizeColor(halves[0]) || fallback.background, text: sanitizeColor(halves[1]) || fallback.text }
+	}
+	return colours
+}
+// The three inline-tag getters on the plugin's global (frozen), as the note store publishes CockpitNoteStore, so the harness can call the bundle's
+// own copies; nothing in the plugin reads this.
+;(globalThis as any).CockpitInlineTagSettings = Object.freeze({ isInlineTagsEnabledSetting, getInlineTagRegexSettings, getInlineTagColours })
 
 /** setCustomCss ************************************************************************************************************************************
  * Saves the custom CSS that is applied to the panel																								*

@@ -44,6 +44,9 @@ const profileDefaults = {
     showOpenCheckboxes: true,
     showDoneCheckboxes: true,
     showNoCheckboxes: true,
+    // Inline tags (2.12): the header button that draws dated inline-tag lines on their days without a search typed. Off, which is also what a
+    // profile stored before it existed reads, and what an older build that drops the field leaves: the list as before.
+    showInlineLines: false,
     showNoDue: true,
     // Regular notes can be listed alongside the to-dos, in their own group before or after them
     showNotes: true,

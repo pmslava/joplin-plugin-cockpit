@@ -10039,6 +10039,478 @@ async function main() {
         assert.strictEqual(nrFreshDrawn(), 1001, 'and the last one all of them')
     })
 
+    // ============================================================ inline tags (2.12): the shared rules, the settings and the seams
+    // The owner: "As I continue using inline tags, like this: `- [ ] +AB //2026-11-30 @Atendee #Project Task description` I force to switch
+    // between Cockpit and Inline Tag Navigator Search windows. It is not convenient. I want main Inline Tag Navigator functionality in Cockpit".
+    // Every rule lives in the pure src/core/inlineTags.js - the file the host and both content scripts bundle - and is exercised here first, table
+    // by table; then the seven settings, the profile field and the index skeleton through the real bundle (src/core/inlineTagIndex.ts publishes
+    // CockpitInlineTagIndex and settings.ts CockpitInlineTagSettings on the global, taken right after each run, before the next one replaces them).
+    const InlineTags = require('../src/core/inlineTags.js')
+    const itSyntax = InlineTags.compile({})
+    const itLines = (body, syntax) => InlineTags.parseBody(body, syntax || itSyntax)
+    const itTags = (body, syntax) => itLines(body, syntax).map(line => line.tags)
+    const itToday = '2026-11-30'
+    const itQuery = (typed, today) => InlineTags.parseQuery(typed, itSyntax, true, today === undefined ? itToday : today)
+
+    await test('inline tags (syntax): the owner\'s example line yields its four tags, its date and an open box, under his own settings', () => {
+        assert.strictEqual(InlineTags.DEFAULT_TAG_REGEX, String.raw`(?<=^|\s)([#@+]|\/\/)([^\s#@'",.()\[\]:;\?\\]+)`, 'his tag pattern, character for character')
+        assert.strictEqual(InlineTags.DEFAULT_EXCLUDE_REGEX, String.raw`#(\d+|[0-9a-f]{6})$`, 'his exclude pattern')
+        assert.deepStrictEqual(JSON.parse(JSON.stringify(InlineTags.DEFAULT_COLOURS)), {
+            hash: { background: '#3f5566', text: '#aebfcd' }, at: { background: '#2b2454', text: '#b1abda' },
+            plus: { background: '#003b00', text: '#94b894' }, slash: { background: '#3f3f3f', text: '#c2c2c2' },
+        }, 'his colours')
+        assert.deepStrictEqual(itLines('- [ ] +AB //2026-11-30 @Atendee #Project Task description'), [{
+            n: 0, text: '+AB //2026-11-30 @Atendee #Project Task description',
+            tags: ['+ab', '//2026-11-30', '@atendee', '#project'], labels: ['+AB', '//2026-11-30', '@Atendee', '#Project'],
+            dates: ['2026-11-30'], box: 0,
+        }], 'four tags lowercased with their prefix, their spellings beside them, the date, the open box, and the text without marker and box')
+        assert.deepStrictEqual([itSyntax.problems, itSyntax.key], [[], JSON.stringify([InlineTags.DEFAULT_TAG_REGEX, InlineTags.DEFAULT_EXCLUDE_REGEX])],
+            'the defaults compile without a problem, and the key names the two effective patterns')
+        assert.deepStrictEqual(['#a', '@a', '+a', '//a', '!a', ''].map(InlineTags.kindOf), ['hash', 'at', 'plus', 'slash', 'other', 'other'], 'kindOf by the first character')
+        assert.deepStrictEqual(itLines('first line\n\n  - [x] done @Me //2026-02-29 //2028-02-29 //2026-13-01 //2026/11/30').map(line => [line.n, line.box, line.dates]),
+            [[2, 1, ['2028-02-29']]], 'n is the index into body.split; only real calendar days are dates (2026 is not a leap year)')
+        assert.deepStrictEqual(itLines('no tags here\n- [ ] nor here'), [], 'a line without a tag is not stored')
+    })
+
+    await test('inline tags (syntax): the pattern\'s boundaries - a tag starts the line or follows whitespace and ends before the stop characters', () => {
+        const table = [
+            ['(#x)', []], ['**#x**', []], ['[#x]', []], ['mail a@b.com', []], ['C++ rocks', []], ['see https://host/path', []],
+            ['# Title', []], ['x#y', []], ['#tag.', ['#tag']], ['@bob, hi', ['@bob']], ['#a/b=c', ['#a/b=c']], ['#tag!', ['#tag!']],
+            ['+AB', ['+ab']], ['a //server/path', ['//server/path']], ['#Tag and #tag again', ['#tag']], ['(#x) #y', ['#y']],
+        ]
+        for (const [text, expected] of table) assert.deepStrictEqual(itTags(text)[0] || [], expected, JSON.stringify(text))
+        assert.deepStrictEqual(itLines('#Tag and #tag')[0].labels, ['#Tag'], 'a tag twice on a line is one tag, spelt as first written')
+    })
+
+    await test('inline tags (syntax): the exclude pattern is tested on the lowercased tag - #123, #c0ffee and #C0FF1E are left out, +123 is kept', () => {
+        const table = [
+            ['#123', []], ['#c0ffee', []], ['#C0FF1E', []], ['#facade', []], ['+123', ['+123']], ['@123', ['@123']], ['//123', ['//123']],
+            ['#c0ffee1', ['#c0ffee1']], ['#1a', ['#1a']], ['#123 #real', ['#real']],
+        ]
+        for (const [text, expected] of table) assert.deepStrictEqual(itTags(text)[0] || [], expected, JSON.stringify(text))
+        assert.deepStrictEqual(itTags('#123', InlineTags.compile({ excludeRegex: '' })), [['#123']], 'an empty exclude pattern excludes nothing')
+    })
+
+    await test('inline tags (skipped): inline code of any backtick count, judged by each tag\'s own position, and never what a span does not hold', () => {
+        const table = [
+            ['#before `x #inside` #after', ['#before', '#after']],
+            ['` #a` #a', ['#a']],
+            ['``x ` #in`` #out', ['#out']],
+            ['```#x``` #y', ['#y']],
+            ['[[`@x`]] [[` @y`]] @z', ['@z']],
+            ['a ` #open', ['#open']],
+            ['a \\` #x \\`', ['#x']],
+            ['`<!--` #x', ['#x']],
+        ]
+        for (const [text, expected] of table) assert.deepStrictEqual(itTags(text)[0] || [], expected, JSON.stringify(text))
+        // Tag Navigator judged a tag by the FIRST indexOf of its text: the #a after the span would have been dropped with the one inside it.
+        const marked = InlineTags.segments('` #a` #a', itSyntax).filter(piece => piece.kind).map(piece => piece.text)
+        assert.deepStrictEqual(marked, ['#a'], 'segments marks the one outside the span')
+        assert.strictEqual(InlineTags.segments('` #a` #a', itSyntax).map(piece => piece.text).join(''), '` #a` #a', 'and the pieces are the text')
+    })
+
+    await test('inline tags (skipped): fenced code with backticks and tildes, a fence left open, indented code against a nested list item', () => {
+        const at = body => itLines(body).map(line => [line.n, line.tags.join(' ')])
+        assert.deepStrictEqual(at('```\n#in\n```\n#out'), [[3, '#out']], 'a backtick fence')
+        assert.deepStrictEqual(at('~~~\n#in\n~~~\n#out'), [[3, '#out']], 'a tilde fence (Tag Navigator read it)')
+        assert.deepStrictEqual(at('~~~\n```\n#in\n~~~\n#out'), [[4, '#out']], 'a backtick line does not close a tilde fence')
+        assert.deepStrictEqual(at('````\n```\n#in\n````\n#out'), [[4, '#out']], 'a shorter fence does not close a longer one')
+        assert.deepStrictEqual(at('```js\n#in\n```js\n#still\n```\n#out'), [[5, '#out']], 'a closing fence carries nothing after it')
+        assert.deepStrictEqual(at('  ```\n  #in\n  ```\n#out'), [[3, '#out']], 'an indented fence, as inside a list item')
+        assert.deepStrictEqual(at('#before\n```\n#a\n#b'), [[0, '#before']], 'a fence left open runs to the end of the note')
+        assert.deepStrictEqual(at('```#x``` #y\n#z'), [[0, '#y'], [1, '#z']], 'three backticks closed on the same line are inline code, not a fence')
+        assert.deepStrictEqual(at('para\n\n    #code\n\n- item\n\n    #continued'), [[6, '#continued']],
+            'indented code after a blank line; the same indent under an open list is the item\'s own paragraph')
+        assert.deepStrictEqual(at('para\n\n\t#tab'), [], 'a tab is four columns')
+        assert.deepStrictEqual(at('a\n\n    #code\n#back'), [[3, '#back']], 'a line back at the margin ends the block and is read')
+        assert.deepStrictEqual(at('* * *\n\n    #code'), [], 'a thematic break opens no list')
+        assert.deepStrictEqual(at('- item #a\n    #lazy'), [[0, '#a'], [1, '#lazy']], 'no blank line: a continuation, not code')
+    })
+
+    await test('inline tags (skipped): HTML comments on a line and across lines, and a front-matter block at the top', () => {
+        const at = body => itLines(body).map(line => [line.n, line.tags.join(' ')])
+        assert.deepStrictEqual(at('a <!-- #c --> #d'), [[0, '#d']], 'a comment on one line')
+        assert.deepStrictEqual(at('#out <!-- #c\n#d\n\n#e --> #f\n#g'), [[0, '#out'], [3, '#f'], [4, '#g']], 'a comment across lines, blank line included')
+        assert.deepStrictEqual(at('<!--\n```\n-->\n#after'), [[3, '#after']], 'a fence-shaped line inside a comment opens no fence')
+        assert.deepStrictEqual(at('```\n<!--\n```\n#after'), [[3, '#after']], 'a comment opener inside a fence opens no comment')
+        assert.deepStrictEqual(at('---\ntags: #x\n---\n#y'), [[3, '#y']], 'front matter')
+        assert.deepStrictEqual(at('\n\n---\n#x\n---\n#y'), [[5, '#y']], 'after blank lines too: the first non-empty line')
+        assert.deepStrictEqual(at('---\n#x'), [[1, '#x']], 'a lone rule is no block')
+        assert.deepStrictEqual(at('#a\n---\n#b\n---\n#c'), [[0, '#a'], [2, '#b'], [4, '#c']], 'rules below the top are not front matter')
+    })
+
+    await test('inline tags (lines): a CRLF body reads like an LF one, and displayText strips indent, quote, marker and box', () => {
+        assert.deepStrictEqual(itLines('- [x] #a\r\n#b\r\n```\r\n#c\r\n```\r\n'),
+            [{ n: 0, text: '#a', tags: ['#a'], labels: ['#a'], dates: [], box: 1 }, { n: 1, text: '#b', tags: ['#b'], labels: ['#b'], dates: [], box: -1 }], 'CRLF')
+        const table = [
+            ['- [ ] task #a', 'task #a'], ['* [x] done', 'done'], ['+ [X] Done', 'Done'], ['1. [ ] one', 'one'], ['12) two', 'two'],
+            ['  - nested #b', 'nested #b'], ['> quoted #q', 'quoted #q'], ['> - [ ] quoted box', 'quoted box'], ['>> - [x] deep', 'deep'],
+            ['\t- tabbed', 'tabbed'], ['+AB no bullet', '+AB no bullet'], ['-[ ] not a box', '-[ ] not a box'], ['- [ ]no space', '[ ]no space'],
+            ['[ ] no marker', '[ ] no marker'], ['plain\r', 'plain'], ['- [ ]', ''], ['# Heading #h', '# Heading #h'], ['   spaced   ', 'spaced'],
+        ]
+        for (const [raw, expected] of table) assert.strictEqual(InlineTags.displayText(raw), expected, JSON.stringify(raw))
+        const boxes = [['- [ ] #a', 0], ['* [x] #a', 1], ['1. [X] #a', 1], ['> - [ ] #a', 0], ['#a - [ ] x', -1], ['[ ] #a', -1], ['- [-] #a', -1]]
+        for (const [raw, box] of boxes) assert.strictEqual(itLines(raw)[0].box, box, JSON.stringify(raw))
+        const long = itLines('x'.repeat(500) + ' #a')[0]
+        assert.deepStrictEqual([long.text.length, long.tags], [400, ['#a']], 'the text is cut at 400 characters, the tags are not')
+        assert.strictEqual(InlineTags.displayText('a'.repeat(399) + '\u{1F600} #t').length, 399, 'a cut never leaves half a surrogate pair')
+    })
+
+    await test('inline tags (lines): setBox changes the one character between the brackets, and locate finds a moved line and gives up on a vanished one', () => {
+        const differing = (a, b) => [...a].filter((character, index) => character !== b[index]).length
+        const table = [
+            ['- [ ] task', true, '- [x] task'], ['- [x] task', false, '- [ ] task'], ['- [X] task', false, '- [ ] task'],
+            ['  > 1. [ ] t #a\r', true, '  > 1. [x] t #a\r'], ['* [ ]', true, '* [x]'],
+        ]
+        for (const [line, checked, expected] of table){
+            assert.strictEqual(InlineTags.setBox(line, checked), expected, JSON.stringify(line))
+            assert.strictEqual(differing(line, expected), 1, 'exactly one character changed')
+        }
+        assert.strictEqual(InlineTags.setBox('- [X] task', true), '- [X] task', 'already ticked: unchanged, upper case and all')
+        assert.strictEqual(InlineTags.setBox('- [ ] task', false), '- [ ] task', 'already open: unchanged')
+        for (const line of ['no box #a', '[ ] no marker', '- [-] other', '-[ ] tight']) assert.strictEqual(InlineTags.setBox(line, true), null, JSON.stringify(line))
+        const lines = ['a', '- [ ] task #a', 'b']
+        assert.strictEqual(InlineTags.locate(lines, 1, 'task #a'), 1, 'still where it was')
+        assert.strictEqual(InlineTags.locate(['new', 'a', '- [x] task #a', 'b'], 1, 'task #a'), 2, 'moved down a line, and ticked meanwhile')
+        assert.strictEqual(InlineTags.locate(['task #a', 'x', 'x', 'task #a'], 1, 'task #a'), 0, 'the nearest copy')
+        assert.strictEqual(InlineTags.locate(['task #a', 'x', 'task #a'], 1, 'task #a'), 2, 'at equal distance, the one below')
+        assert.strictEqual(InlineTags.locate(['a', 'b'], 1, 'task #a'), -1, 'gone: -1, and nothing may be written')
+        assert.strictEqual(InlineTags.locate(['- task #a'], 5, 'task #a'), 0, 'a note that got shorter')
+        assert.strictEqual(InlineTags.locate('a\r\n- [ ] task #a\r\n', 0, 'task #a'), 1, 'a body string is split for the caller, CRLF included')
+    })
+
+    await test('inline tags (compile): a broken or unsafe pattern falls back with problems set, and a pattern that can match nothing does not hang', () => {
+        const broken = InlineTags.compile({ tagRegex: '([#', excludeRegex: '(' })
+        assert.deepStrictEqual(broken.problems, [{ setting: 'tagRegex', reason: 'invalid' }, { setting: 'excludeRegex', reason: 'invalid' }])
+        assert.strictEqual(broken.key, JSON.stringify([InlineTags.DEFAULT_TAG_REGEX, '']), 'the default tag pattern and no exclusion')
+        assert.deepStrictEqual(itTags('#123 @x', broken), [['#123', '@x']], 'and it reads tags by them')
+        const unsafe = InlineTags.compile({ tagRegex: '(a+)+', excludeRegex: '(.*)*' })
+        assert.deepStrictEqual(unsafe.problems, [{ setting: 'tagRegex', reason: 'unsafe' }, { setting: 'excludeRegex', reason: 'unsafe' }])
+        const empty = InlineTags.compile({ tagRegex: '  ', excludeRegex: '' })
+        assert.deepStrictEqual([empty.problems, empty.key], [[], JSON.stringify([InlineTags.DEFAULT_TAG_REGEX, ''])], 'empty: the default, and no exclusion, quietly')
+        const custom = InlineTags.compile({ tagRegex: '(?<=^|\\s)![a-z]+', excludeRegex: '' })
+        assert.deepStrictEqual([custom.problems, itTags('do !todo #no', custom)], [[], [['!todo']]], 'a pattern of the user\'s own')
+        assert.notStrictEqual(custom.key, itSyntax.key, 'and its own key')
+        for (const pattern of [InlineTags.DEFAULT_TAG_REGEX, InlineTags.DEFAULT_EXCLUDE_REGEX]) assert.ok(InlineTags.isRegexSafe(pattern), pattern)
+        for (const pattern of ['(a+)+', '(a|a)*', 'a**', '(.*)*', 'x'.repeat(200)]) assert.ok(!InlineTags.isRegexSafe(pattern), pattern)
+        for (const pattern of ['\\b', '#?', '(?:)']){
+            const zero = InlineTags.compile({ tagRegex: pattern, excludeRegex: '' })
+            const started = Date.now()
+            const parsed = itTags('abc #x\n' + 'word '.repeat(2000), zero)
+            InlineTags.segments('abc #x', zero)
+            InlineTags.parseQuery('#x abc', zero, true, itToday)
+            assert.ok(Date.now() - started < 2000, `${pattern}: no hang`)
+            assert.ok(parsed.every(tags => tags.every(tag => tag.length > 0)), `${pattern}: an empty match is never a tag`)
+        }
+        itLines('#a #b')
+        assert.strictEqual(itSyntax.tag.lastIndex, 0, 'the shared g pattern is left at lastIndex 0')
+        assert.deepStrictEqual(itTags('#a #b'), itTags('#a #b'), 'so a second parse reads the same')
+    })
+
+    await test('inline tags (segments): the drawn line marks exactly the tags parseBody kept for it, by kind, and the pieces are the text', () => {
+        assert.deepStrictEqual(InlineTags.segments('x #a ` #b` @c', itSyntax),
+            [{ text: 'x ', kind: null }, { text: '#a', kind: 'hash' }, { text: ' ` #b` ', kind: null }, { text: '@c', kind: 'at' }])
+        assert.deepStrictEqual(InlineTags.segments('+AB //2026-11-30 @Atendee #Project #123 Task', itSyntax).filter(piece => piece.kind).map(piece => piece.kind),
+            ['plus', 'slash', 'at', 'hash'], 'kinds, and the excluded #123 plain')
+        assert.deepStrictEqual(InlineTags.segments('', itSyntax), [], 'nothing for nothing')
+        const body = '- [ ] +AB //2026-11-30 @Atendee #Project Task\n#out <!-- #c\n#d --> #e\n> quote `#x` #y #y\n1. [x] a <!-- #z --> #w'
+        for (const line of itLines(body)){
+            const pieces = InlineTags.segments(line.text, itSyntax, line.tags)
+            assert.strictEqual(pieces.map(piece => piece.text).join(''), line.text, line.text)
+            const marked = [...new Set(pieces.filter(piece => piece.kind).map(piece => piece.text.toLowerCase()))]
+            assert.deepStrictEqual(marked, line.tags, `line ${line.n}: marks what was kept`)
+        }
+        assert.deepStrictEqual(InlineTags.segments('#d --> #e', itSyntax, ['#e']).filter(piece => piece.kind).map(piece => piece.text), ['#e'],
+            'a copy hidden by a comment from the line above is left plain when the stored tags are given')
+    })
+
+    await test('inline tags (query): off, or nothing owned, leaves the typed text byte for byte; each owned term is taken out and the rest kept', () => {
+        for (const typed of ['@slava', '  @x  from:today ', '', 'tag:"a b"', '-@x box:0']){
+            const off = InlineTags.parseQuery(typed, itSyntax, false, itToday)
+            assert.ok(off.rest === typed && off.filter === null, `off: ${JSON.stringify(typed)}`)
+        }
+        for (const typed of ['  milk   tag:x ', 'any:1 milk', '"@x quoted"', '#123', 'from:soon', '']){
+            const plain = itQuery(typed)
+            assert.ok(plain.rest === typed && plain.filter === null, `nothing owned: ${JSON.stringify(typed)}`)
+        }
+        assert.deepStrictEqual(itQuery('@Slava'), { rest: '', filter: { tags: [{ key: '@slava', neg: false }], from: null, to: null, box: -1, any: false } },
+            'a term alone: nothing left for Joplin, the key lowercased')
+        assert.deepStrictEqual(itQuery('-@x milk  tag:y'), { rest: 'milk tag:y', filter: { tags: [{ key: '@x', neg: true }], from: null, to: null, box: -1, any: false } },
+            'a negated term; the rest joined by one space')
+        assert.deepStrictEqual(itQuery('+AB #Proj //2026-12-01 +ab').filter.tags.map(term => term.key), ['+ab', '#proj', '//2026-12-01'], 'each term once')
+        assert.deepStrictEqual(itQuery('"@x quoted" @y "tag:z"'), { rest: '"@x quoted" "tag:z"', filter: { tags: [{ key: '@y', neg: false }], from: null, to: null, box: -1, any: false } },
+            'quoted pieces untouched')
+        assert.strictEqual(itQuery('#123 @y').rest, '#123', 'an excluded tag is Joplin\'s to search')
+        const dates = [
+            ['from:2026-12-01', 'from', '2026-12-01'], ['from:20261201', 'from', '2026-12-01'], ['from:today', 'from', '2026-11-30'],
+            ['to:tomorrow', 'to', '2026-12-01'], ['from:yesterday', 'from', '2026-11-29'], ['to:day+7', 'to', '2026-12-07'],
+            ['from:day-30', 'from', '2026-10-31'], ['FROM:Today', 'from', '2026-11-30'], ['to:day+400', 'to', '2028-01-04'],
+        ]
+        for (const [typed, side, day] of dates){
+            const parsed = itQuery(typed + ' milk')
+            assert.deepStrictEqual([parsed.rest, parsed.filter[side]], ['milk', day], typed)
+        }
+        for (const typed of ['from:2026-02-30', 'to:2026-13-01', 'from:soon', 'to:', 'from:"today"', 'box:2', 'box:']) {
+            assert.strictEqual(itQuery(typed + ' @x').rest, typed, `${typed} stays in the text`)
+        }
+        assert.strictEqual(itQuery('from:today @x', null).rest, 'from:today', 'a relative day without today\'s date names nothing')
+        const narrow = itQuery('from:2026-01-01 from:2026-02-01 to:2026-12-01 to:2026-11-01').filter
+        assert.deepStrictEqual([narrow.from, narrow.to], ['2026-02-01', '2026-11-01'], 'repeated bounds: the narrowest')
+        assert.deepStrictEqual([itQuery('box:0').filter.box, itQuery('box:1').filter.box, itQuery('box:0 box:1').filter.box], [0, 1, 1], 'box, the last one wins')
+        assert.deepStrictEqual([itQuery('any:1 @x milk').rest, itQuery('any:1 @x milk').filter.any], ['any:1 milk', true], 'any:1 stays for Joplin')
+        assert.deepStrictEqual([itQuery('any:1 @x').rest, itQuery('any:1 @x').filter.any], ['', true], '...unless it is all that is left')
+        assert.strictEqual(itQuery('@x').filter.any, false)
+        assert.strictEqual(itQuery('a "b c" @x "d @y" e').rest, 'a "b c" "d @y" e', 'a phrase is one piece, whitespace and all')
+        // The pieces are the search field's own: the module's copy of splitQueryPieces is searchTokens.js's, line for line.
+        const splitterOf = file => {
+            const source = fs.readFileSync(path.join(__dirname, '..', 'src', ...file), 'utf8')
+            const start = source.indexOf('    function splitQueryPieces(text){')
+            return start < 0 ? null : source.slice(start, source.indexOf('\n    }\n', start))
+        }
+        assert.ok(splitterOf(['ui', 'panel', 'searchTokens.js']), 'searchTokens.js still has it')
+        assert.strictEqual(splitterOf(['core', 'inlineTags.js']), splitterOf(['ui', 'panel', 'searchTokens.js']), 'the same function')
+    })
+
+    await test('inline tags (query): filterKey is one string per filter whatever the order, and matchLine applies AND, any, negation, parents, dates and box', () => {
+        const key = typed => InlineTags.filterKey(itQuery(typed).filter)
+        assert.strictEqual(InlineTags.filterKey(null), '')
+        assert.strictEqual(key('@a +b from:today'), key('from:2026-11-30 +b @a'), 'order and spelling of the day do not matter')
+        assert.notStrictEqual(key('@a'), key('-@a'))
+        assert.notStrictEqual(key('@a box:0'), key('@a box:1'))
+        assert.notStrictEqual(key('@a @b'), key('any:1 @a @b'))
+        const line = itLines('- [ ] @Slava +AB //2026-11-30 #Proj/Sub task')[0]
+        const table = [
+            ['@slava', true], ['@Slava +ab', true], ['@slava @bob', false], ['any:1 @slava @bob', true], ['any:1 @bob @carol', false],
+            ['-@slava', false], ['-@bob', true], ['@slava -+ab', false], ['#proj', true], ['#pro', false], ['#proj/sub', true], ['#proj/sub/deep', false],
+            ['//2026-11-30', true], ['from:2026-11-30', true], ['to:2026-11-30', true], ['from:2026-12-01', false], ['to:2026-11-29', false],
+            ['from:2026-11-01 to:2026-12-31', true], ['box:0', true], ['box:1', false], ['@SLAVA box:0 from:today', true], ['-#proj', false],
+        ]
+        for (const [typed, expected] of table) assert.strictEqual(InlineTags.matchLine(line, itQuery(typed).filter, itToday), expected, typed)
+        const undated = itLines('@x no date, no box')[0]
+        for (const typed of ['from:2026-01-01', 'to:2030-01-01', 'box:0', 'box:1']) assert.strictEqual(InlineTags.matchLine(undated, itQuery(typed).filter), false, typed)
+        const twoDays = itLines('#a //2026-01-05 //2026-03-05')[0]
+        assert.strictEqual(InlineTags.matchLine(twoDays, itQuery('from:2026-02-01 to:2026-02-28').filter), false, 'one of the dates must fall inside')
+        assert.strictEqual(InlineTags.matchLine(twoDays, itQuery('from:2026-03-01').filter), true)
+        assert.strictEqual(InlineTags.matchLine(line, null), true, 'no filter: every line')
+        assert.strictEqual(InlineTags.matchLine(itLines('#project')[0], itQuery('#proj').filter), false, '#proj is a parent of #proj/sub, not a prefix of #project')
+    })
+
+    await test('inline tags (index): set, drop and clear, a generation that moves only with the lines, names with counts and parents, patchBox', () => {
+        const index = InlineTags.createIndex()
+        const start = index.generation
+        index.set('n1', 10, [])
+        assert.deepStrictEqual([index.generation, index.stampOf('n1'), index.linesOf('n1'), index.idsWithLines()], [start, 10, [], []],
+            'read, nothing found: recorded, and no line changed')
+        const body = '- [ ] #Proj/Sub @Slava\n#proj/other @slava +AB\n- [x] @Bob //2026-11-30'
+        index.set('n1', 11, itLines(body))
+        assert.deepStrictEqual([index.generation, index.idsWithLines()], [start + 1, ['n1']])
+        index.set('n1', 12, itLines(body))
+        assert.deepStrictEqual([index.generation, index.stampOf('n1')], [start + 1, 12], 'the same lines again: the stamp moves, the generation does not')
+        index.set('n2', 5, itLines('#PROJ/x @slava'))
+        assert.strictEqual(index.generation, start + 2)
+        assert.deepStrictEqual(index.names('hash'), [
+            { key: '#proj', label: '#Proj', count: 3 }, { key: '#proj/other', label: '#proj/other', count: 1 },
+            { key: '#proj/sub', label: '#Proj/Sub', count: 1 }, { key: '#proj/x', label: '#PROJ/x', count: 1 },
+        ], 'parents counted once per line, the label as first met')
+        assert.deepStrictEqual(index.names('at'), [{ key: '@bob', label: '@Bob', count: 1 }, { key: '@slava', label: '@Slava', count: 3 }])
+        assert.deepStrictEqual(index.names('slash'), [{ key: '//2026-11-30', label: '//2026-11-30', count: 1 }], 'a date is not split into parents')
+        assert.strictEqual(index.names().length, 8, 'every kind without a kind: four hash, two at, one plus, one slash')
+        const nested = InlineTags.createIndex()
+        nested.set('n', 1, itLines('//2026/11/30 #a/b/c'))
+        assert.deepStrictEqual(nested.names('slash').map(name => name.key), ['//2026', '//2026/11', '//2026/11/30'])
+        assert.deepStrictEqual(nested.names('hash').map(name => name.key), ['#a', '#a/b', '#a/b/c'])
+        assert.strictEqual(index.patchBox('n1', 0, true), true)
+        assert.deepStrictEqual([index.linesOf('n1')[0].box, index.generation], [1, start + 3], 'a tick Cockpit made, before the note is read again')
+        assert.deepStrictEqual([index.patchBox('n1', 0, true), index.patchBox('n1', 1, true), index.patchBox('nx', 0, true), index.patchBox('n1', 9, true)],
+            [false, false, false, false], 'already so, no box, no note, no line: nothing changes')
+        assert.strictEqual(index.generation, start + 3)
+        index.drop('n2')
+        index.drop('n2')
+        assert.deepStrictEqual([index.generation, index.idsWithLines(), index.stampOf('n2')], [start + 4, ['n1'], null], 'dropped once, counted once')
+        index.set('empty', 1, [])
+        index.drop('empty')
+        assert.strictEqual(index.generation, start + 4, 'dropping a note without lines changes no line')
+        index.clear()
+        assert.deepStrictEqual([index.generation, index.idsWithLines(), index.stampOf('n1'), index.linesOf('n1')], [start + 5, [], null, []])
+        index.clear()
+        assert.strictEqual(index.generation, start + 5, 'clearing nothing changes nothing')
+    })
+
+    await test('inline tags (index): snapshot is plain JSON that restore takes back whole, and a malformed snapshot is refused without a throw or a change', () => {
+        const index = InlineTags.createIndex()
+        index.set('n1', 11, itLines('- [ ] #Proj/Sub @Slava\n- [x] @Bob //2026-11-30 `#code`'))
+        index.set('n2', 7, [])
+        index.set('n3', null, itLines('> 1. [ ] +AB'))
+        const snapshot = index.snapshot()
+        assert.deepStrictEqual(JSON.parse(JSON.stringify(snapshot)), snapshot, 'plain JSON')
+        const copy = InlineTags.createIndex()
+        assert.strictEqual(copy.restore(JSON.parse(JSON.stringify(snapshot))), true)
+        for (const id of ['n1', 'n2', 'n3', 'nx']) assert.deepStrictEqual([copy.stampOf(id), copy.linesOf(id)], [index.stampOf(id), index.linesOf(id)], id)
+        assert.deepStrictEqual(copy.names(), index.names(), 'the same names')
+        assert.ok(copy.generation > 0, 'a restore that brings lines moves the generation')
+        const evil = []
+        Object.defineProperty(evil, 0, { get(){ throw new Error('boom') }, enumerable: true })
+        const malformed = [
+            null, {}, 'x', [['n']], [['n', 'stamp']], [[1, 2]], [['', 2]], [['a', 1], ['a', 2]], [['a', 1, []]], [['a', 1, [[0, 't', [], -1]]]],
+            [['a', 1, [[0, 't', ['#x'], 2]]]], [['a', 1, [[-1, 't', ['#x'], 0]]]], [['a', 1, [[0.5, 't', ['#x'], 0]]]], [['a', 1, [[0, 5, ['#x'], 0]]]],
+            [['a', 1, [[0, 't', ['#x', '#X'], 0]]]], [['a', 1, [[0, 'x'.repeat(401), ['#x'], 0]]]], [['a', Infinity]], [['a', 1, [[0, 't', [''], 0]]]],
+            [['a', 1, [[0, 't', ['#x'], 0, 'extra']]]], evil,
+        ]
+        const before = JSON.stringify(copy.snapshot())
+        const generation = copy.generation
+        for (const data of malformed){
+            assert.strictEqual(copy.restore(data), false, JSON.stringify(data === evil ? 'a throwing getter' : data))
+        }
+        assert.deepStrictEqual([JSON.stringify(copy.snapshot()), copy.generation], [before, generation], 'and the index is exactly as it was')
+        assert.strictEqual(copy.restore([]), true, 'an empty snapshot is a valid one')
+        assert.deepStrictEqual(copy.idsWithLines(), [])
+    })
+
+    await test('inline tags (colours): cssFor gives one rule per kind from the owner\'s colours, sanitised, and a colour setting splits outside parentheses', () => {
+        const css = InlineTags.cssFor()
+        assert.ok(css.startsWith('.cockpit-itag{border-radius:5px;padding:0 2px;}'), 'his padding and radius')
+        for (const [kind, pair] of Object.entries(InlineTags.DEFAULT_COLOURS)){
+            assert.ok(css.includes(`.cockpit-itag--${kind}{background-color:${pair.background};color:${pair.text};}`), kind)
+        }
+        assert.ok(css.includes('.cockpit-itag--other{background-color:#3f5566;color:#aebfcd;}'), 'a tag of another prefix is drawn like a hash tag')
+        const hostile = InlineTags.cssFor({ at: { background: 'red;}</style><script>x', text: '' }, plus: { background: '#000', text: '#fff' } })
+        assert.ok(!/[<>]/.test(hostile) && hostile.split('{').length === hostile.split('}').length, 'nothing can break out of the declaration')
+        assert.ok(hostile.includes('.cockpit-itag--at{background-color:redstylescriptx;color:#b1abda;}'), 'a missing half takes the default')
+        assert.ok(hostile.includes('.cockpit-itag--plus{background-color:#000;color:#fff;}'))
+        assert.deepStrictEqual(InlineTags.splitColourPair('rgb(1, 2, 3)   white extra'), ['rgb(1, 2, 3)', 'white'])
+        assert.deepStrictEqual(InlineTags.colourPair('', InlineTags.DEFAULT_COLOURS.at), { background: '#2b2454', text: '#b1abda' })
+        assert.deepStrictEqual(InlineTags.colourPair('#111', InlineTags.DEFAULT_COLOURS.at), { background: '#111', text: '#b1abda' })
+        // The module's own copy of the sanitising rule is theme.ts's sanitizeColor, character class for character class.
+        const themeSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'theme.ts'), 'utf8')
+        const moduleSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'inlineTags.js'), 'utf8')
+        assert.ok(themeSource.includes('export function sanitizeColor(value: string): string {\n    return String(value || "").replace(/[^#a-zA-Z0-9(),.%\\s-]/g, "").trim()'))
+        assert.ok(moduleSource.includes("return String(value || '').replace(/[^#a-zA-Z0-9(),.%\\s-]/g, '').trim()"))
+    })
+
+    const itFolder = 'f'.repeat(32)
+    const itNoteId = '1'.repeat(32)
+    const itNotes = () => ({ [itNoteId]: { id: itNoteId, title: 'Tagged', body: '- [ ] @x //2026-11-30 task', parent_id: itFolder, is_todo: 0, user_updated_time: 1 } })
+    let itSeq = 0
+    const itRun = (extra, platform) => run(Object.assign({
+        dataDir: path.join(tmp, 'inline-tags-' + (++itSeq)),
+        installationDir: path.join(tmp, platform === 'mobile' ? 'mobile-install' : 'desktop-install'),
+        require: platform === 'mobile' ? mobileRequire : desktopRequire,
+        versionInfo: { version: '3.7.0', platform: platform || 'desktop' },
+        todos: [],
+        searchNotes: [],
+        notes: itNotes(),
+        folders: [{ id: itFolder, title: 'Inbox', parent_id: '' }],
+    }, extra || {}))
+    const IT_KEYS = ['inlineTags', 'inlineTagRegex', 'inlineTagExcludeRegex', 'inlineTagColorHash', 'inlineTagColorAt', 'inlineTagColorPlus', 'inlineTagColorSlash']
+
+    await test('inline tags (settings): seven public settings after the pin settings, off by default, the owner\'s values as defaults, six of them synced', async () => {
+        const state = await itRun()
+        const getters = global.CockpitInlineTagSettings
+        const defs = state.registeredSettings
+        const keys = Object.keys(defs)
+        assert.deepStrictEqual(keys.slice(keys.indexOf('pinnedNoteIds') + 1, keys.indexOf('pinnedNoteIds') + 8), IT_KEYS, 'right after the pin settings, in this order')
+        for (const key of IT_KEYS) assert.deepStrictEqual([defs[key].public, defs[key].section], [true, 'section'], key)
+        assert.deepStrictEqual([defs.inlineTags.type, defs.inlineTags.value, defs.inlineTags.label], [3, false, 'Inline tags'], 'a switch, off')
+        assert.ok(/after Joplin restarts/.test(defs.inlineTags.description) && /Per device/.test(defs.inlineTags.description), 'it says what needs a restart, and that it is per device')
+        assert.deepStrictEqual([defs.inlineTagRegex.value, defs.inlineTagExcludeRegex.value], [InlineTags.DEFAULT_TAG_REGEX, InlineTags.DEFAULT_EXCLUDE_REGEX])
+        assert.deepStrictEqual(['Hash', 'At', 'Plus', 'Slash'].map(kind => defs['inlineTagColor' + kind].value),
+            ['#3f5566 #aebfcd', '#2b2454 #b1abda', '#003b00 #94b894', '#3f3f3f #c2c2c2'], '"<background> <text>"')
+        for (const key of IT_KEYS.slice(1)) assert.strictEqual(defs[key].type, 2, `${key} is text`)
+        assert.strictEqual(await getters.isInlineTagsEnabledSetting(), false)
+        assert.deepStrictEqual(await getters.getInlineTagRegexSettings(), { tagRegex: InlineTags.DEFAULT_TAG_REGEX, excludeRegex: InlineTags.DEFAULT_EXCLUDE_REGEX })
+        assert.deepStrictEqual(await getters.getInlineTagColours(), JSON.parse(JSON.stringify(InlineTags.DEFAULT_COLOURS)))
+        const synced = require('../src/core/settingsNote.js').SYNCED_SETTING_KEYS
+        assert.deepStrictEqual(synced.filter(key => key.startsWith('inlineTag')),
+            ['inlineTagColorAt', 'inlineTagColorHash', 'inlineTagColorPlus', 'inlineTagColorSlash', 'inlineTagExcludeRegex', 'inlineTagRegex'], 'the six that travel')
+        assert.ok(!synced.includes('inlineTags'), 'the switch is per device')
+        assert.deepStrictEqual(synced, synced.slice().sort(), 'the list stays sorted')
+        assert.ok(defs.settingsNoteId.description.includes('excluded notebooks and the inline tag patterns and colours') &&
+            defs.settingsNoteId.description.includes('the Inline tags switch'), 'the settings note\'s description says which half travels')
+    })
+
+    await test('inline tags (settings): the getters read stored values defensively - a missing half or a hostile colour takes the default', async () => {
+        await itRun({ initialSettings: {
+            inlineTags: true, inlineTagRegex: null, inlineTagExcludeRegex: '',
+            inlineTagColorAt: 'rgb(1, 2, 3)', inlineTagColorHash: 'red;} body{x', inlineTagColorPlus: '', inlineTagColorSlash: '#111111 #eeeeee extra',
+        } })
+        const getters = global.CockpitInlineTagSettings
+        assert.strictEqual(await getters.isInlineTagsEnabledSetting(), true)
+        assert.deepStrictEqual(await getters.getInlineTagRegexSettings(), { tagRegex: '', excludeRegex: '' }, 'strings always, compile() decides what empty means')
+        const colours = await getters.getInlineTagColours()
+        assert.deepStrictEqual(colours.at, { background: 'rgb(1, 2, 3)', text: '#b1abda' }, 'one colour given: the text takes the default')
+        assert.deepStrictEqual(colours.hash, { background: 'red', text: 'bodyx' }, 'through sanitizeColor: nothing that could close the rule')
+        assert.deepStrictEqual(colours.plus, { background: '#003b00', text: '#94b894' }, 'empty: the defaults')
+        assert.deepStrictEqual(colours.slash, { background: '#111111', text: '#eeeeee' }, 'a third word is ignored')
+    })
+
+    await test('inline tags (off): startup reads no note body, registers no script and keeps nothing - on desktop and on mobile', async () => {
+        for (const platform of ['desktop', 'mobile']){
+            const state = await itRun({}, platform)
+            const index = global.CockpitInlineTagIndex
+            assert.ok(index && Object.isFrozen(index), `${platform}: the index handle is published`)
+            assert.strictEqual(state.callLog.filter(entry => entry === 'bodyFetch').length, 0, `${platform}: no body read`)
+            assert.deepStrictEqual(state.gets.filter(get => get.path[0] === 'notes' && get.path.length === 2), [], `${platform}: no note read at all`)
+            assert.deepStrictEqual([state.contentScripts, Object.keys(state.contentScriptHandlers)], [[], []], `${platform}: no content script, no handler`)
+            assert.ok(!state.commands.some(command => /inline/i.test(command.name)), `${platform}: no command`)
+            assert.deepStrictEqual([index.isInlineTagsEnabled(), index.inlineIndexPending(), index.inlineIndex().idsWithLines()], [false, 0, []], `${platform}: off and empty`)
+            index.offerBody(itNoteId, 1, '- [ ] @x task')
+            index.noteBodyWritten(itNoteId, '- [ ] @x task')
+            assert.deepStrictEqual([index.inlineIndex().idsWithLines(), index.inlineIndexGeneration()], [[], 0], `${platform}: a body offered while off is not kept`)
+            assert.strictEqual(index.inlineSyntax().key, itSyntax.key, `${platform}: the default syntax, compiled without a read`)
+        }
+    })
+
+    await test('inline tags (skeleton): on at startup, offerBody and noteBodyWritten fill the bundle\'s index, and a settings change reaches the subscribers', async () => {
+        const state = await itRun({ initialSettings: { inlineTags: true, inlineTagExcludeRegex: '' } })
+        const index = global.CockpitInlineTagIndex
+        assert.deepStrictEqual([index.isInlineTagsEnabled(), index.inlineSyntax().key, index.inlineIndexPending()],
+            [true, JSON.stringify([InlineTags.DEFAULT_TAG_REGEX, '']), 0], 'on, with the stored patterns compiled')
+        index.offerBody(itNoteId, 5, '- [ ] @x #123 task')
+        assert.deepStrictEqual(index.inlineIndex().linesOf(itNoteId).map(line => [line.tags, line.box]), [[['@x', '#123'], 0]], 'parsed by the stored syntax')
+        assert.strictEqual(index.inlineIndexGeneration(), 1)
+        index.noteBodyWritten(itNoteId, '- [x] @x #123 task')
+        assert.deepStrictEqual([index.inlineIndex().linesOf(itNoteId)[0].box, index.inlineIndex().stampOf(itNoteId), index.inlineIndexGeneration()], [1, 5, 2],
+            'a written body replaces the lines under the stamp already held')
+        const heard = []
+        const unsubscribe = index.subscribeInlineTagSettings(keys => { heard.push(keys.join(',')) })
+        index.subscribeInlineTagSettings(() => { throw new Error('a failing listener') })
+        const later = []
+        index.subscribeInlineTagSettings(keys => { later.push(keys.join(',')) })
+        await state.withTimers(() => state.setSetting('dayStartTime', '08:00'))
+        assert.deepStrictEqual(heard, [], 'another setting: nobody hears')
+        const gets = state.gets.length
+        await state.withTimers(() => state.setSetting('inlineTagColorAt', '#000 #fff'))
+        assert.deepStrictEqual([heard, later], [['inlineTagColorAt'], ['inlineTagColorAt']], 'a colour: heard, past a failing listener')
+        assert.ok(state.gets.length > gets, 'and the panel is refreshed')
+        assert.deepStrictEqual(index.inlineIndex().idsWithLines(), [itNoteId], 'a colour leaves the index alone')
+        await state.withTimers(() => state.setSetting('inlineTagExcludeRegex', ''))
+        assert.deepStrictEqual(index.inlineIndex().idsWithLines(), [itNoteId], 'the same patterns written again: the same key, the index kept')
+        await state.withTimers(() => state.setSetting('inlineTagExcludeRegex', '#(\\d+|[0-9a-f]{6})$'))
+        assert.deepStrictEqual([index.inlineSyntax().key, index.inlineIndex().idsWithLines()], [itSyntax.key, []], 'a new pattern: recompiled, the index emptied')
+        index.offerBody(itNoteId, 6, '@x #123')
+        assert.deepStrictEqual(index.inlineIndex().linesOf(itNoteId)[0].tags, ['@x'], 'and read by the new one')
+        await state.withTimers(() => state.setSetting('inlineTags', false))
+        assert.deepStrictEqual([index.isInlineTagsEnabled(), index.inlineIndex().idsWithLines()], [false, []], 'off: nothing kept')
+        index.offerBody(itNoteId, 7, '@x')
+        assert.deepStrictEqual(index.inlineIndex().idsWithLines(), [], 'and nothing taken')
+        unsubscribe()
+        await state.withTimers(() => state.setSetting('inlineTags', true))
+        assert.strictEqual(index.isInlineTagsEnabled(), true, 'on again, live')
+        assert.deepStrictEqual([heard.length, later.slice(-2)], [4, ['inlineTags', 'inlineTags']], 'an unsubscribed listener hears no more')
+    })
+
+    await test('inline tags (profile): showInlineLines is a profile field, false for a profile stored before it existed, kept when stored', async () => {
+        const profileRun = (fields) => itRun({ initialSettings: {
+            profileData: JSON.stringify({ nextID: 2, profiles: [{ ...baseProfile, id: 1, ...fields }] }), currentProfileID: 1,
+        } })
+        const storedOf = state => JSON.parse(state.settings.profileData).profiles[0]
+        assert.strictEqual(storedOf(await profileRun({})).showInlineLines, false, 'absent: false, the list as before')
+        assert.strictEqual(storedOf(await profileRun({ showInlineLines: true })).showInlineLines, true, 'stored true: kept')
+        assert.strictEqual(storedOf(await profileRun({ showInlineLines: 'false' })).showInlineLines, false, 'an editor\'s string: a boolean')
+        const fresh = await itRun()
+        assert.strictEqual(storedOf(fresh).showInlineLines, false, 'a fresh install\'s profile has it, off')
+    })
+
     // ============================================================ the settings note (v2.6.0): profiles and settings between devices
     // Joplin syncs notes and never plugin settings, so one note carries Cockpit's profiles and view settings between a user's devices
     // (issue 5). The format half is a pure, dependency-free module - src/core/settingsNote.js, the SAME UMD file webpack bundles into
@@ -10073,7 +10545,12 @@ async function main() {
     const syncSettings = (overrides) => {
         const all = {}
         for (const key of SYNCED_SETTING_KEYS) all[key] = ''
-        return Object.assign(all, { themeMode: 'matchJoplin', completedTodoStyle: 'asNow', dayStartTime: '09:00' }, overrides || {})
+        // The inline tag patterns and colours (2.12) register non-empty defaults, so they are given here as registered.
+        const inlineDefaults = {
+            inlineTagRegex: InlineTags.DEFAULT_TAG_REGEX, inlineTagExcludeRegex: InlineTags.DEFAULT_EXCLUDE_REGEX,
+            inlineTagColorHash: '#3f5566 #aebfcd', inlineTagColorAt: '#2b2454 #b1abda', inlineTagColorPlus: '#003b00 #94b894', inlineTagColorSlash: '#3f3f3f #c2c2c2',
+        }
+        return Object.assign(all, { themeMode: 'matchJoplin', completedTodoStyle: 'asNow', dayStartTime: '09:00' }, inlineDefaults, overrides || {})
     }
     const syncBody = (profiles, settings, when) => buildSettingsNoteBody({ profiles, settings }, when || '2026-09-12T08:00:00.000Z')
     const syncNoteFixture = (body) => ({ id: SYNC_NOTE_ID, title: SETTINGS_NOTE_TITLE, body, updated_time: 10 })

@@ -76,7 +76,7 @@ const PRESET_VAR_MAP: Record<string, string | string[]> = {
  * percent, spaces, hyphen). This neutralises ";", "{", "}", "<", ">", quotes and backslashes, so a stray or hostile value cannot break out of the    *
  * declaration or the <style> element. An invalid-but-safe value simply makes that one variable fall back to the theme default at paint time.        *
  ***************************************************************************************************************************************************/
-function sanitizeColor(value: string): string {
+export function sanitizeColor(value: string): string {
     return String(value || "").replace(/[^#a-zA-Z0-9(),.%\s-]/g, "").trim()
 }
 

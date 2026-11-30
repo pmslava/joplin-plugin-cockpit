@@ -9,10 +9,11 @@
  * THE BODY is one human sentence (so a person who stumbles on the note knows what it is and leaves it alone), a blank line, then a fenced ```json      *
  * block holding the payload. Nothing else is read, and nothing else is preserved.                                                                      *
  *                                                                                                                                                    *
- * WHAT TRAVELS: the whole profile store, and the view settings a user would otherwise re-enter by hand (the panel CSS, the theme colours, the          *
- * completed-to-do style, the day start time and the excluded notebooks). WHAT DOES NOT: everything that is a property of the DEVICE rather than of the *
- * view - the selected profile, the refresh interval, the toolbar button and title-bar switches, the create buttons' routes (2.8, desktop only), the   *
- * font and circle sizes (a phone and a 27" monitor want different ones) and the settings note's own id. See SYNCED_SETTING_KEYS below and README.md.   *
+ * WHAT TRAVELS: the whole profile store, and the view settings a user would otherwise re-enter by hand (the panel CSS, the theme colours, the        *
+ * completed-to-do style, the day start time, the excluded notebooks and the inline tag patterns and colours, 2.12). WHAT DOES NOT: everything that   *
+ * is a property of the DEVICE rather than of the view - the selected profile, the refresh interval, the toolbar button and title-bar switches, the   *
+ * create buttons' routes (2.8, desktop only), the Inline tags switch (2.12), the font and circle sizes (a phone and a 27" monitor want different     *
+ * ones) and the settings note's own id. See SYNCED_SETTING_KEYS below and README.md.                                                                 *
  *                                                                                                                                                    *
  * DETERMINISTIC BYTES. Every object that reaches the body is rebuilt with its keys sorted, so two devices holding the same state produce the same      *
  * characters and therefore the same content key. That is what makes "write only when there is something to say" a real no-op instead of a coin flip.   *
@@ -73,6 +74,12 @@
         'dayStartTime',
         'excludedNotebookIds',
         'excludedNotebooks',
+        'inlineTagColorAt',
+        'inlineTagColorHash',
+        'inlineTagColorPlus',
+        'inlineTagColorSlash',
+        'inlineTagExcludeRegex',
+        'inlineTagRegex',
         'themeMode',
     ]
 

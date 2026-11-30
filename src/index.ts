@@ -19,8 +19,10 @@ import { setupEditor } from './ui/editor/editor'
 import { setupToolbar } from './ui/toolbar/toolbar'
 import { setupChromeCss } from './ui/chrome/chrome'
 import { setupTitleBar } from './ui/titlebar/titleBar'
+import { setupInlineTagScripts } from './ui/inlineTags/inlineTagsScripts'
 import { setupStyler } from './ui/styler/styler'
 import { scheduleNoteStoreBuild } from './core/noteStore'
+import { setupInlineTagIndex } from './core/inlineTagIndex'
 
 /** Plugin Registration *****************************************************************************************************************************
  * Registers the plugin with joplin.                                                                                                                *
@@ -45,6 +47,9 @@ joplin.plugins.register({ onStart: setupPlugin })
     // AFTER the alarm dialog, because its message handler opens that dialog and the dialog is created there.
     await setupChromeCss()
     await setupTitleBar()
+    // Inline tags in notes (2.12): the highlighting scripts, registered only while the setting is on, beside the title bar's script, as both are
+    // editor content scripts Joplin takes only at startup.
+    await setupInlineTagScripts()
     await setupPanel()
     await setupEditor()
     await setupTimer()
@@ -88,6 +93,9 @@ joplin.plugins.register({ onStart: setupPlugin })
     } catch (error) {
         console.warn("Cockpit: could not restore the note store at startup", error)
     }
+    // THE INLINE-TAG INDEX (2.12), after the note store it reads its candidates from and before the first paint, so a view with an inline search
+    // already knows whether the feature is on. One settings read while the setting is off, and nothing else; it catches its own failures.
+    await setupInlineTagIndex()
     await refreshInterfaces()
     // THE NOTE STORE (2.7), ARMED NOW AND NEVER AWAITED HERE. Its build walks the whole notes listing - 201 pages on a 20,000-note collection - so
     // it is armed as a timeout after the first paint has happened, and onStart does not wait for it. On an ordinary collection that first paint took
