@@ -16,7 +16,7 @@ import { getSyncStatus } from "../../core/syncStatus";
 import { createProfile, getAllProfiles, getProfile, updateProfile } from "../../core/database";
 import { getEditorInitial, openDeleteDialog, openEditor } from "../editor/editor";
 import { TODO_DRAW_BUDGET, TODO_SECTION_BATCH, checkboxFilterActive, completedSwitches, escapeHtml, fetchSectionNotes, getFormatter, inlineLinesMatching, isCalendarFormat, notesOnDates, renderCheckboxScanLine, renderInlineTagScanLine, renderNotesSection, renderOutsideResultsSection, renderRevealedNoteSection, stepCalendarAnchor } from "../../core/formats";
-import { inlineIndex, inlineIndexPending, inlineSyntax, isInlineTagsEnabled } from "../../core/inlineTagIndex";
+import { inlineIndex, inlineIndexPending, inlineSyntax, isInlineTagsEnabled, setInlineViewProbe } from "../../core/inlineTagIndex";
 import { toISODate, fromISODate } from "../../core/calendar";
 import { forgetCurrentProfileID, getCreateButtonClickRoute, getCreateButtonRightClickRoute, getCurrentProfileID, getCustomCss, getDayStartTime, setCurrentProfileID, gestureTraceAvailable, gestureTraceSettingKey, isNewTodoDueOnSelectedDay } from "../../core/settings";
 import { buildThemeCss } from "../../core/theme";
@@ -249,14 +249,13 @@ export function getPanelInlineFilter(){
 }
 
 /** panelViewUsesInlineData (2.12) ******************************************************************************************************************
- * Whether the panel's current view draws from the inline-tag index: today, while an inline term is typed. The index asks it (through the probe it *
- * is handed after the merge, see the TODO below) to decide whether a change of its lines needs a render, and the panel to decide whether to show  *
- * the "Reading inline tags" line. The List round widens it with the header button's dated lines (brief section 7: "the view uses inline data").   *
+ * Whether the panel's current view draws from the inline-tag index: today, while an inline term is typed. The index asks it (through the probe it  *
+ * is handed in setupPanel) to decide whether a change of its lines needs a render, and the panel to decide whether to show the "Reading inline     *
+ * tags" line. The List round widens it with the header button's dated lines (brief section 7: "the view uses inline data").                        *
  ***************************************************************************************************************************************************/
 export function panelViewUsesInlineData(): boolean {
     return !!getPanelInlineFilter()
 }
-// TODO(manager, 2.12 merge): when inlineTagIndex.ts exports setInlineViewProbe, wire it here: setInlineViewProbe(panelViewUsesInlineData)
 
 /** inlineTagSuggestions (2.12) *********************************************************************************************************************
  * The search field's @ / + / # list: the names of that kind the index holds (names() in core/inlineTags.js: sorted, nested parents included, each *
@@ -403,6 +402,8 @@ var tagPickerDialog = null
  ***************************************************************************************************************************************************/
 export async function setupPanel(){
     panel = await joplin.views.panels.create('panel')
+    // The inline-tag index asks the panel whether its current view draws tagged lines, before it schedules a render for changed lines (2.12).
+    setInlineViewProbe(panelViewUsesInlineData)
     // The shared quick-button math (window.AlarmQuick) is loaded first, so it exists before panelWebview.js wires
     // the mobile alarm overlay's buttons to it - the same module the desktop alarm dialog and the unit tests use.
     await joplin.views.panels.addScript(panel, '/ui/alarm/alarmQuick.js')
