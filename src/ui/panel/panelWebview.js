@@ -2787,7 +2787,7 @@ function readSearchData(){
     if (!node) return { tags: [], notebooks: [] }
     try {
         var data = JSON.parse(node.textContent || '{}')
-        return { tags: data.tags || [], notebooks: data.notebooks || [], gestureTrace: !!data.gestureTrace }
+        return { tags: data.tags || [], notebooks: data.notebooks || [], gestureTrace: !!data.gestureTrace, inlineTags: !!data.inlineTags }
     } catch (error) {
         return { tags: [], notebooks: [], gestureTrace: false }
     }
@@ -2795,7 +2795,8 @@ function readSearchData(){
 
 /** tokenAtCaret ************************************************************************************************************************************
  * The tag: / notebook: / title: filter being typed immediately before the caret, or null. A quoted value may contain spaces; an unquoted one may     *
- * not, so the quoted form is tried first.                                                                                                            *
+ * not, so the quoted form is tried first. While the panel's island says inline tags are on (2.12), a word that is none of those is then asked of   *
+ * the pure SearchTokens.inlineTokenAt: @name, +name, #name (also negated) and from: / to: / box:, each a kind of its own.                           *
  ***************************************************************************************************************************************************/
 function tokenAtCaret(value, caret){
     var before = value.slice(0, caret)
@@ -2814,6 +2815,7 @@ function tokenAtCaret(value, caret){
         var bareTail = /^\S*/.exec(after)
         return { kind: bare[2], partial: bare[3], hasQuote: false, start: bare.index + bare[1].length, end: caret + (bareTail ? bareTail[0].length : 0) }
     }
+    if (readSearchData().inlineTags) return window.SearchTokens.inlineTokenAt(value, caret)
     return null
 }
 
@@ -2826,6 +2828,8 @@ var SUGGEST_MAX_ITEMS = 200
 
 function suggestionsFor(token, data){
     var partial = token.partial.toLowerCase()
+    // box: / from: / to: (2.12) offer a fixed few values, which the pure module holds.
+    if (token.kind === 'box' || token.kind === 'from' || token.kind === 'to') return window.SearchTokens.inlineChoices(token.kind, token.partial)
     if (token.kind === 'tag'){
         return data.tags
             .filter(title => String(title).toLowerCase().indexOf(partial) >= 0)
@@ -2855,7 +2859,8 @@ function onSearchInput(input){
     // keystroke (the list is rebuilt, the marks are by value), and are dropped the moment the token becomes a
     // different kind - a tag: mark has no meaning in a notebook: list. No token at all clears them above.
     if (searchMarks && searchMarks.kind !== token.kind) searchMarks = null
-    if (token.kind === 'title'){ requestTitleSuggestions(input, token); return }
+    // The @ / + / # names (2.12) come from the host, as the titles do: the same round-trip.
+    if (token.kind === 'title' || window.SearchTokens.isBarePrefix(token.kind)){ requestTitleSuggestions(input, token); return }
     var items = suggestionsFor(token, readSearchData())
     // Typing one character past the last match empties the list. That is not the end of the multi-select: the
     // user is still completing the same token and a backspace brings the rows straight back, so the marks are
@@ -2870,6 +2875,9 @@ function onSearchInput(input){
  * Debounced round-trip for the title: autocomplete. The webview posts ['searchTitleSuggestions', partial] and awaits the plugin's reply (matching   *
  * note titles). The reply is discarded unless it is still the newest request (sequence counter) and the token under the caret is still the same      *
  * title: partial with the field focused, so a stale or superseded response never overwrites what the user is now typing.                             *
+ *                                                                                                                                                     *
+ * The @ / + / # names of inline tags (2.12) take the very same path with ['inlineTagSuggestions', prefix, partial]: the host answers from its index  *
+ * in memory, already as { insert, label } rows (the label carries the count), so the wait is shorter, and every guard above applies to them too.     *
  ***************************************************************************************************************************************************/
 function requestTitleSuggestions(input, token){
     // An empty title: token (the bare "title:" state) still round-trips: the plugin answers it with
@@ -2877,10 +2885,11 @@ function requestTitleSuggestions(input, token){
     if (titleSuggestTimer) clearTimeout(titleSuggestTimer)
     var seq = ++titleSuggestSeq
     var partial = token.partial
+    var kind = token.kind
     titleSuggestTimer = setTimeout(async () => {
         var titles
         try {
-            titles = await webviewApi.postMessage(['searchTitleSuggestions', partial])
+            titles = await webviewApi.postMessage(kind === 'title' ? ['searchTitleSuggestions', partial] : ['inlineTagSuggestions', kind, partial])
         } catch (error) {
             return
         }
@@ -2889,14 +2898,14 @@ function requestTitleSuggestions(input, token){
         var liveInput = getSearchInput()
         if (!liveInput) return
         var current = tokenAtCaret(liveInput.value, liveInput.selectionStart)
-        if (!current || current.kind !== 'title' || current.partial !== partial) return
+        if (!current || current.kind !== kind || current.partial !== partial) return
         // Same as the tag:/notebook: path above: an empty answer while the caret is still on the same title:
         // token is a state the user can back out of, so the marks are kept for the backspace.
         if (!titles || !titles.length){ hideSearchSuggestions({ keepMarks: true }); return }
-        var items = titles.slice(0, SUGGEST_MAX_ITEMS).map(title => ({ insert: String(title), label: String(title) }))
+        var items = titles.slice(0, SUGGEST_MAX_ITEMS).map(title => (title && typeof title === 'object' ? { insert: String(title.insert), label: String(title.label) } : { insert: String(title), label: String(title) }))
         searchSuggestion = { token: current, items: items, activeIndex: 0 }
         renderSearchSuggestions(liveInput)
-    }, 200)
+    }, kind === 'title' ? 200 : 50)
 }
 
 /** renderSearchSuggestions ************************************************************************************************************************

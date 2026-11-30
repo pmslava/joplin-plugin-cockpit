@@ -20,6 +20,10 @@
  * The text AFTER the replaced fragment is never touched, not even to collapse the double space an apply in the middle of a query can leave. That is    *
  * deliberate: "never rewrite existing content" outranks cosmetics, Joplin tokenises on whitespace so a double space changes nothing, and it keeps the  *
  * single-value output byte-identical to what the pre-multi-select single pick produced.                                                                *
+ *                                                                                                                                                      *
+ * INLINE TAGS (2.12). While the panel's switch is on, the webview also completes @name / +name / #name (optionally negated, -@name) and from: / to: /  *
+ * box:. Those rules live here too (inlineTokenAt, inlineChoices, the bare-prefix branch of renderToken and of the duplicate skip), so they are         *
+ * exercised by the harness like the rest; every rule above holds for them unchanged, and none of them changes a tag: / notebook: / title: result.     *
  ***************************************************************************************************************************************************/
 ;(function(root, factory){
     var api = factory()
@@ -64,6 +68,19 @@
         return pieces
     }
 
+    // An inline tag term (2.12): an optional leading "-", one of the bare prefixes and a name, as a WHOLE piece. The
+    // prefix is the term's kind, so `@Slava` keys as `@:slava` - never equal to a `name:value` key, which keeps every
+    // check of the name: terms exactly as it was. `//` is recognised for the duplicate skip only; no list offers it.
+    var BARE_TERM_PATTERN = /^(-?)(@|\+|#|\/\/)([^\s"]+)$/
+    var BARE_PREFIXES = ['@', '+', '#', '//']
+
+    /** isBarePrefix (2.12) *************************************************************************************************************************
+     * Whether a token kind is an inline tag prefix rather than a field name: such a kind is written as prefix plus value, with no colon.          *
+     ***********************************************************************************************************************************************/
+    function isBarePrefix(kind){
+        return BARE_PREFIXES.indexOf(String(kind)) >= 0
+    }
+
     // The keys of every filter term in `text`. Used on the query AROUND the fragment being replaced, never on the
     // fragment itself (which is about to go).
     function termKeys(text){
@@ -71,7 +88,12 @@
         var pieces = splitQueryPieces(text)
         for (var index = 0; index < pieces.length; index++){
             var match = TERM_PATTERN.exec(pieces[index])
-            if (!match) continue
+            if (!match){
+                // An inline tag already typed (2.12), so marking it again in the @ / + / # list inserts nothing twice.
+                var bare = BARE_TERM_PATTERN.exec(pieces[index])
+                if (bare) keys[termKey(bare[1], bare[2], bare[3])] = true
+                continue
+            }
             var value = match[4] !== undefined ? match[4] : match[3]
             keys[termKey(match[1], match[2], value)] = true
         }
@@ -84,6 +106,9 @@
      ***********************************************************************************************************************************************/
     function renderToken(kind, value){
         var clean = String(value == null ? '' : value).replace(/"/g, '')
+        // An inline tag (2.12) is the prefix and the name, nothing between: `@Slava`, never `@:Slava`. A name holds no whitespace (the tag
+        // pattern stops at it), so there is nothing to quote, and a quote would make the piece a phrase that no longer reads as a tag.
+        if (isBarePrefix(kind)) return String(kind) + clean
         return String(kind) + ':' + (/\s/.test(clean) ? '"' + clean + '"' : clean)
     }
 
@@ -99,6 +124,9 @@
         var text = String(query == null ? '' : query)
         var spec = token || {}
         var kind = String(spec.kind || '')
+        // A negated inline tag being completed (2.12, `-@Sl`): its span starts at the "-", so every value goes back in negated. Only the inline
+        // triggers set a sign; the tag: / notebook: / title: tokens never carry one, and for them this is ''.
+        var sign = spec.sign === '-' ? '-' : ''
         // Clamp the span to the text, so a stale token (the field changed under an in-flight suggestion) can only
         // ever splice inside the string rather than throw or duplicate its tail.
         var start = Math.max(0, Math.min(Number(spec.start) || 0, text.length))
@@ -112,10 +140,10 @@
         for (var index = 0; index < list.length; index++){
             var clean = String(list[index] == null ? '' : list[index]).replace(/"/g, '')
             if (!clean) continue                                     // an empty value would render as a bare "tag:"
-            var key = termKey('', kind, clean)
+            var key = termKey(sign, kind, clean)
             if (present[key]) continue                               // already in the query (or already inserted just now)
             present[key] = true
-            pieces.push(renderToken(kind, clean))
+            pieces.push(sign + renderToken(kind, clean))
         }
 
         var inserted = pieces.length ? pieces.join(' ') + ' ' : ''
@@ -147,7 +175,42 @@
         if (kind === 'tag') return 'Filter tags...'
         if (kind === 'notebook') return 'Filter notebooks...'
         if (kind === 'title') return 'Filter titles...'
+        if (isBarePrefix(kind)) return 'Filter ' + kind + ' tags...'
+        if (kind === 'from' || kind === 'to') return 'Filter days...'
         return 'Filter...'
+    }
+
+    /** inlineTokenAt (2.12) ************************************************************************************************************************
+     * The inline-tag term being typed immediately before the caret, or null: a word starting with @, + or # (optionally led by "-", which then    *
+     * belongs to the span, so a pick writes `-@name`), or a from: / to: / box: term. Asked by the webview's tokenAtCaret only while the panel     *
+     * says the feature is on, and only after the tag: / notebook: / title: forms found nothing, so those are read exactly as before. The span     *
+     * runs to the end of the word after the caret, as the bare tag: form's does. The shape is tokenAtCaret's, plus `sign`.                       *
+     ***********************************************************************************************************************************************/
+    function inlineTokenAt(value, caret){
+        var text = String(value == null ? '' : value)
+        var at = Math.max(0, Math.min(Number(caret) || 0, text.length))
+        var before = text.slice(0, at)
+        var tail = /^\S*/.exec(text.slice(at))
+        var end = at + (tail ? tail[0].length : 0)
+        var bare = /(^|\s)(-?)([@+#])(\S*)$/.exec(before)
+        if (bare) return { kind: bare[3], sign: bare[2], partial: bare[4], hasQuote: false, start: bare.index + bare[1].length, end: end }
+        var named = /(^|\s)(from|to|box):(\S*)$/.exec(before)
+        if (named) return { kind: named[2], sign: '', partial: named[3], hasQuote: false, start: named.index + named[1].length, end: end }
+        return null
+    }
+
+    /** inlineChoices (2.12) ************************************************************************************************************************
+     * What the list offers for a box: or a from: / to: term - the two box states, and the relative days Cockpit reads (an exact date is typed) -  *
+     * narrowed to those containing what is typed after the colon. [] for any other kind: the @ / + / # names come from the host.                 *
+     ***********************************************************************************************************************************************/
+    function inlineChoices(kind, partial){
+        var choices = kind === 'box'
+            ? [{ insert: '0', label: '0 - open box' }, { insert: '1', label: '1 - ticked box' }]
+            : kind === 'from' || kind === 'to'
+            ? ['today', 'tomorrow', 'yesterday', 'day+7', 'day-7'].map(function(day){ return { insert: day, label: day } })
+            : []
+        var needle = String(partial == null ? '' : partial).toLowerCase()
+        return choices.filter(function(choice){ return choice.insert.indexOf(needle) >= 0 })
     }
 
     // The apply button's glyph (a keyboard return arrow), inlined here rather than taken from src/ui/icons.ts:
@@ -162,6 +225,9 @@
         matchesFilter: matchesFilter,
         hintText: hintText,
         filterPlaceholder: filterPlaceholder,
+        isBarePrefix: isBarePrefix,
+        inlineTokenAt: inlineTokenAt,
+        inlineChoices: inlineChoices,
         APPLY_ICON: APPLY_ICON,
     }
 })

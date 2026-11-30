@@ -29,7 +29,7 @@
 
 /** Imports ****************************************************************************************************************************************/
 import joplin from "api";
-import { asOneRender, getPanelSearchFilter, reconcileExternalNoteChange, refreshPanelData, trackEditorNoteSelection } from "../ui/panel/panel";
+import { asOneRender, getPanelSearchRest, reconcileExternalNoteChange, refreshPanelData, trackEditorNoteSelection } from "../ui/panel/panel";
 import { getOverviewNoteIDs, refreshNoteData } from "./markdown";
 import { getCurrentProfileID, updateFrequencySettingKey } from "./settings";
 import { getAllProfiles, getProfile } from "./database";
@@ -349,7 +349,8 @@ async function storeServedConsumers(){
         var currentProfileID = await getCurrentProfileID()
         var panelProfile = await getProfile(currentProfileID)
         if (!panelProfile) return null
-        if (!storeServes(viewCriteria(panelProfile.searchCriteria, getPanelSearchFilter()))) return null
+        // What Joplin reads of the typed text (2.12): inline terms are answered from the index, so a view of them alone is store-served.
+        if (!storeServes(viewCriteria(panelProfile.searchCriteria, getPanelSearchRest()))) return null
         var profiles = await getAllProfiles()
         for (var profile of profiles){
             if (profile.noteID && !storeServes(viewCriteria(profile.searchCriteria, ""))) return null

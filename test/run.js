@@ -6900,6 +6900,335 @@ async function main() {
             'the module must export to both Node and the webview')
     })
 
+    // ============================================================ inline tags (2.12): the search terms, the routing, the narrowing, the dropdown
+    // The owner: "I have my ordinar todos list, when I type "@Slava", for example in search - and all lines with "@Slava" should be shown under
+    // notes/todos", with "from:" and "to:" for the //dates, "box:0" and "box:1", and "@, +, # filters in Cockpit search with window like for "tag:"".
+    // The typed text stays what it is (the field, panelSearch, the header's asterisk); parseQuery in core/inlineTags.js splits off the inline terms,
+    // which Cockpit answers from its index, and only the rest reaches Joplin (searchParts in panel.ts). Driven through the real bundle with the index
+    // filled by offerBody (the driver that fills it in the app is the Index round's), on the note store and on the search; then the dropdown's pure
+    // rules in searchTokens.js, its webview wiring, and the host's answer to the @ / + / # list.
+    const isFolder = 'f2' + '0'.repeat(30)
+    const isId = (n) => 'f3' + String(n).padStart(30, '0')
+    const IS_DAY = 86400000
+    const isItem = (n, title, isTodo, body, extra) => Object.assign({
+        id: isId(n), title, is_todo: isTodo ? 1 : 0, todo_completed: 0, todo_due: isTodo ? Date.now() + 2 * IS_DAY + n * 3600000 : 0, parent_id: isFolder,
+        user_updated_time: 1000 + n, user_created_time: 500 + n, deleted_time: 0, is_conflict: 0, body,
+    }, extra || {})
+    // Three items with tagged lines, a plain note, and a to-do whose body the index is never given (a note it has not read yet).
+    const isItems = () => [
+        isItem(1, 'Call Slava', 1, '- [ ] @Slava +AB //2026-12-02 call him\n- [x] @Slava sent the notes'),
+        isItem(2, 'Errands', 1, '- [ ] +AB buy milk //2026-11-20'),
+        isItem(3, 'Meeting notes', 0, '@Slava #Proj/sub agenda\n- [ ] #Proj open item'),
+        isItem(4, 'Plain note', 0, 'nothing tagged here'),
+        isItem(5, 'Unread', 1, '- [ ] @Slava not read yet'),
+    ]
+    const IS_ALL = ['Call Slava', 'Errands', 'Meeting notes', 'Plain note', 'Unread']
+    const isStrip = ({ body, ...rest }) => rest
+    const isProfiles = JSON.stringify({ nextID: 2, profiles: [{ ...baseProfile, id: 1, name: 'Lab', sortOrder: 0, noteID: '', showNotes: true }] })
+    let isSeq = 0
+    // The search answers every item whatever the words (the words are not under test, what is sent is): to-dos to the to-do query, notes to the
+    // note query, and everything to an any:1 query, as the real one does once type:todo is out of it. The listing and a read by id serve the notes.
+    const isRun = (extra, settings, items) => {
+        const notes = Object.fromEntries((items || isItems()).map(item => [item.id, item]))
+        return run(Object.assign({
+            dataDir: path.join(tmp, 'inline-search-' + (++isSeq)),
+            installationDir: path.join(tmp, 'desktop-install'),
+            require: desktopRequire,
+            versionInfo: { version: '3.7.0', platform: 'desktop' },
+            listingFromNotes: true,
+            notes,
+            todos: (q) => Object.values(notes).filter(item => q.includes('any:1') || item.is_todo).map(isStrip),
+            searchNotes: () => Object.values(notes).filter(item => !item.is_todo).map(isStrip),
+            folders: [{ id: isFolder, title: 'Inline', parent_id: '' }],
+            initialSettings: Object.assign({ inlineTags: true, profileData: isProfiles, currentProfileID: 1 }, settings || {}),
+            // The unread to-do's body cannot be read, so no reader - a ring fill, or the Index round's driver once merged - ever indexes it.
+            onNoteGet: async (id, query) => {
+                if (id === isId(5) && query && Array.isArray(query.fields) && query.fields.length === 1 && query.fields[0] === 'body') throw new Error('not readable in this check')
+            },
+        }, extra || {}))
+    }
+    // The index as the Index round's driver would leave it: every note but the unread one offered at its stamp. Taken right after the run, whose
+    // bundle published it.
+    const isFill = (state, numbers) => {
+        const index = global.CockpitInlineTagIndex
+        for (const n of numbers || [1, 2, 3, 4]) index.offerBody(isId(n), state.notes[isId(n)].user_updated_time, state.notes[isId(n)].body)
+        return index
+    }
+    const isBuild = async (state) => {
+        await state.fireTimeout(state.timeouts.find(t => t.ms === 2000 && !t.fired && !t.cleared))
+        assert.ok(state.noteStore.isReady(), 'precondition: the note store is built')
+    }
+    const isHtml = (state) => String(state.panelHtml['panel-panel'] || '')
+    const isShown = (state) => {
+        const ids = new Set([...isHtml(state).matchAll(/data-(?:todo|note)-id="([0-9a-f]{32})"/g)].map(match => match[1]))
+        return [...ids].map(id => (state.notes[id] ? state.notes[id].title : id)).sort()
+    }
+    const isSearches = (state, mark) => state.gets.slice(mark).filter(g => g.path[0] === 'search').map(g => String(g.query.query))
+    const isIsland = (state) => JSON.parse(/<script id="cockpitSearchData" type="application\/json">([\s\S]*?)<\/script>/.exec(isHtml(state))[1])
+    const isPlaceholder = (state) => /<input id="searchFilter" type="search" placeholder="([^"]*)"/.exec(isHtml(state))[1]
+    const IS_PLACEHOLDER_OFF = 'Search... tag: notebook: title: — any:1 = OR'
+    // A run whose index reports `pending` notes still to read. The skeleton index of this round never has any, so the bundle is loaded with every
+    // call of inlineIndexPending() made through a module's exports (the call sites outside the index) adding globalThis.CockpitTestInlinePending -
+    // a test-only rewrite of the loaded text, nothing in src.
+    const isRunPending = async (extra, items) => {
+        const Module = require('module')
+        const bundle = path.resolve(__dirname, '../dist/index.js')
+        const realCompile = Module.prototype._compile
+        let rewritten = 0
+        Module.prototype._compile = function(content, filename){
+            if (filename === bundle) content = content.replace(/\.inlineIndexPending\)\(\)/g, (call) => { rewritten++; return call + '+(globalThis.CockpitTestInlinePending||0)' })
+            return realCompile.call(this, content, filename)
+        }
+        try {
+            const state = await isRun(extra, null, items)
+            assert.ok(rewritten > 0, 'precondition: the pending count is read where it can be stood in for')
+            return state
+        } finally {
+            Module.prototype._compile = realCompile
+        }
+    }
+
+    await test('inline tag search: a view of inline terms alone reads no search, stays on the note store and narrows to the notes with a matching line', async () => {
+        const state = await isRun()
+        isFill(state)
+        await isBuild(state)
+        const table = [
+            ['@slava', ['Call Slava', 'Meeting notes']],
+            ['@Slava', ['Call Slava', 'Meeting notes']],
+            ['+AB', ['Call Slava', 'Errands']],
+            ['#proj', ['Meeting notes']],
+            ['@slava +ab', ['Call Slava']],
+            ['@slava +ab any:1', ['Call Slava', 'Errands', 'Meeting notes']],
+            ['-@slava', ['Errands', 'Meeting notes']],
+            ['from:2026-11-25', ['Call Slava']],
+            ['to:20261125', ['Errands']],
+            ['from:2026-11-01 to:2026-12-31', ['Call Slava', 'Errands']],
+            ['box:0', ['Call Slava', 'Errands', 'Meeting notes']],
+            ['box:1', ['Call Slava']],
+            ['@nobody', []],
+        ]
+        for (const [typed, expected] of table){
+            const mark = state.gets.length
+            await state.panelMessageHandler(['searchFilterChanged', typed])
+            assert.deepStrictEqual(isSearches(state, mark), [], `${typed}: no search at all, not even the outside-filters peek`)
+            assert.strictEqual(await state.triggers.allConsumersStoreServed(), true, `${typed}: every trigger stays on the note store's path`)
+            assert.deepStrictEqual(isShown(state), expected, `${typed}: the to-dos and notes with a line it accepts, and no other`)
+            assert.ok(isHtml(state).includes(`value="${typed}"`), `${typed}: the field shows the text as typed`)
+        }
+        const mark = state.gets.length
+        await state.panelMessageHandler(['searchFilterChanged', ''])
+        assert.deepStrictEqual([isSearches(state, mark), isShown(state)], [[], IS_ALL], 'cleared: every item, from the store')
+    })
+
+    await test('inline tag search: with other words typed Joplin receives exactly the rest, and the rows it answers are narrowed', async () => {
+        const state = await isRun()
+        isFill(state)
+        await isBuild(state)
+        let mark = state.gets.length
+        await state.panelMessageHandler(['searchFilterChanged', '@slava milk'])
+        const queries = isSearches(state, mark)
+        assert.ok(queries.some(q => q.includes('type:todo')) && queries.some(q => q.includes('type:note')), 'the to-dos and the notes are searched')
+        for (const q of queries){
+            assert.ok(!q.includes('@'), `no inline term reaches Joplin: ${q}`)
+            assert.ok(/(^|\s)milk(\s|$)/.test(q), `the rest does: ${q}`)
+        }
+        assert.strictEqual(await state.triggers.allConsumersStoreServed(), false, 'a word for Joplin puts the triggers on the search path, as any word always has')
+        assert.deepStrictEqual(isShown(state), ['Call Slava', 'Meeting notes'], 'the search answered all five; the narrowing kept the two with an @slava line')
+        mark = state.gets.length
+        await state.panelMessageHandler(['searchFilterChanged', '@slava +ab any:1 milk'])
+        const anyQueries = isSearches(state, mark)
+        assert.ok(anyQueries.length >= 2, 'both lists searched')
+        for (const q of anyQueries) assert.strictEqual(q.trim(), 'any:1 milk', 'under any:1 the query is the rest alone, verbatim, any:1 kept for Joplin')
+        assert.deepStrictEqual(isShown(state), ['Call Slava', 'Errands', 'Meeting notes'], 'and any:1 makes the inline terms an OR as well')
+        for (const [typed, sent] of [['any:1', 'any:1'], ['from:soon #123 to:', 'from:soon #123 to:']]){
+            mark = state.gets.length
+            await state.panelMessageHandler(['searchFilterChanged', typed])
+            const sentQueries = isSearches(state, mark)
+            assert.ok(sentQueries.length > 0 && sentQueries.every(q => q.includes(sent)), `${typed}: no inline term in it (an unknown day, an excluded #123), so it is Joplin's whole`)
+            assert.deepStrictEqual(isShown(state), IS_ALL, `${typed}: nothing narrowed`)
+        }
+    })
+
+    await test('inline tag search: switched off, @slava is plain text for Joplin, and the island, the placeholder and the markup are 2.11.1\'s', async () => {
+        const off = await isRun(null, { inlineTags: false })
+        isFill(off)
+        assert.deepStrictEqual(global.CockpitInlineTagIndex.inlineIndex().idsWithLines(), [], 'precondition: off keeps nothing')
+        await isBuild(off)
+        const quietOff = isHtml(off)
+        const mark = off.gets.length
+        await off.panelMessageHandler(['searchFilterChanged', '@slava'])
+        const queries = isSearches(off, mark)
+        assert.ok(queries.length >= 2 && queries.every(q => /(^|\s)@slava(\s|$)/.test(q)), 'the text goes to Joplin as typed')
+        assert.strictEqual(await off.triggers.allConsumersStoreServed(), false, 'and puts the triggers on the search path, as any word does')
+        assert.deepStrictEqual(isShown(off), IS_ALL, 'nothing narrowed: what the search answered is drawn')
+        assert.deepStrictEqual(Object.keys(isIsland(off)), ['gestureTrace', 'tags', 'notebooks', 'notebookFilter'], 'the island holds what it held')
+        assert.strictEqual(isPlaceholder(off), IS_PLACEHOLDER_OFF, 'the placeholder too')
+        assert.ok(!isHtml(off).includes('inlineTagScan'), 'no status line')
+        // On, with nothing typed: the very same markup but for the two things the switch names - the island's flag and the placeholder.
+        const on = await isRun()
+        isFill(on)
+        await isBuild(on)
+        assert.strictEqual(isIsland(on).inlineTags, true, 'on: the island carries the flag')
+        assert.strictEqual(isPlaceholder(on), 'Search... tag: notebook: title: @ + # from: to: box: — any:1 = OR', 'on: the placeholder names the terms')
+        const plain = (html) => html.replace(',"inlineTags":true', '').replace('title: @ + # from: to: box: —', 'title: —').replace(/data-render-nonce="\d+"/, '')
+        assert.strictEqual(plain(isHtml(on)), plain(quietOff), 'everything else is byte for byte what the switch off draws')
+        // The cache keys: a component is added only for a filter, and with the switch off there is never a filter.
+        const panelSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'panel', 'panel.ts'), 'utf8')
+        const formatsSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'formats.ts'), 'utf8')
+        const joplinSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'joplin.ts'), 'utf8')
+        assert.ok(panelSource.includes('if (!isInlineTagsEnabled()) return { rest: searchFilter, filter: null }'), 'off: the rest IS the typed text, and no filter')
+        assert.ok(formatsSource.includes('if (!filter) return null') && formatsSource.includes('...(inlineIds ? { inlineIds: inlineIds } : {})'), 'no filter: no id set is passed at all')
+        assert.ok(joplinSource.includes('if (inlineIds) cacheKey += `|il${inlineIds.key}`'), 'and the store key gains its component only with one')
+        assert.ok(formatsSource.includes('key: `${InlineTagRules.filterKey(filter)}|g${inlineIndexGeneration()}`'), 'which names the filter and the index generation')
+    })
+
+    await test('inline tag search: on the note store the Notes section is read by the ids of the matching notes - a match older than the newest 1,000 is found', async () => {
+        const many = [isItem(1, 'Deep match', 0, '- [ ] @deep the oldest note of all', { user_updated_time: 1 })]
+        for (let n = 2; n <= 1005; n++) many.push(isItem(n, `Filler ${n}`, 0, 'nothing', { user_updated_time: 10000 + n }))
+        const state = await isRun(null, null, many)
+        isFill(state, [1])
+        await isBuild(state)
+        await state.panelMessageHandler(['searchFilterChanged', 'zz'])
+        await state.panelMessageHandler(['searchFilterChanged', ''])
+        assert.ok(!isShown(state).includes('Deep match') && /Showing the 1,000 most recently updated notes/.test(isHtml(state)), 'precondition: unfiltered, the note is past the cap')
+        const mark = state.gets.length
+        await state.panelMessageHandler(['searchFilterChanged', '@deep'])
+        assert.deepStrictEqual([isSearches(state, mark), isShown(state)], [[], ['Deep match']], 'typed, it is read from the store by its id and drawn')
+        assert.ok(!/Showing the 1,000 most recently updated notes/.test(isHtml(state)), 'and nothing is left out, so no footer')
+    })
+
+    await test('inline tag search: while the index still has notes to read the list says so, and an empty view is not empty yet to the peek', async () => {
+        try {
+            global.CockpitTestInlinePending = 1234
+            // Every item read, so the count is the stand-in's alone, before and after the Index round's driver is merged.
+            const state = await isRunPending(null, isItems().slice(0, 4))
+            isFill(state)
+            await isBuild(state)
+            await state.panelMessageHandler(['searchFilterChanged', '@slava'])
+            assert.ok(isHtml(state).includes('<p class="notes-more-message" id="inlineTagScan">Reading inline tags in 1,234 notes…</p>'), 'the line, counted')
+            assert.deepStrictEqual(isShown(state), ['Call Slava', 'Meeting notes'], 'above what is known so far')
+            await state.panelMessageHandler(['searchFilterChanged', 'milk'])
+            assert.ok(!isHtml(state).includes('inlineTagScan'), 'no inline filter: no line, whatever the index is doing')
+            let mark = state.gets.length
+            await state.panelMessageHandler(['searchFilterChanged', '@nobody zz'])
+            assert.deepStrictEqual(isShown(state), [], 'narrowed to nothing')
+            assert.ok(isSearches(state, mark).every(q => /type:(todo|note)/.test(q)), 'still reading: no outside-filters peek yet')
+            global.CockpitTestInlinePending = 0
+            mark = state.gets.length
+            await state.panelMessageHandler(['searchFilterChanged', '@nobody zz2'])
+            const peek = isSearches(state, mark).filter(q => !/type:(todo|note)/.test(q))
+            assert.ok(peek.length === 1 && peek[0].startsWith('zz2') && !peek[0].includes('@'), `read to the end: the peek searches the rest alone: ${peek}`)
+            assert.ok(!isHtml(state).includes('inlineTagScan'), 'and the line is gone')
+        } finally {
+            delete global.CockpitTestInlinePending
+        }
+    })
+
+    await test('inline tag search: a view of inline terms is judged on the host by their lines, and a note the index has not read is never put on screen unjudged', async () => {
+        // No note store (the events route is missing), so a note change is judged by reconcileExternalNoteChange, which reads the note only
+        // for a view it can decide without a search - isLocallyEvaluableView, which reads the rest.
+        const state = await isRun({ eventsUnavailable: true })
+        isFill(state)
+        const noteReads = (mark, id) => state.gets.slice(mark).filter(g => g.path[0] === 'notes' && g.path[1] === id && g.query && (g.query.fields || []).includes('deleted_time')).length
+        await state.panelMessageHandler(['searchFilterChanged', '@slava milk'])
+        let mark = state.gets.length
+        await state.noteChangeHandler({ id: isId(1) })
+        assert.strictEqual(noteReads(mark, isId(1)), 0, 'a word for Joplin: the search decides, the note is not read')
+        await state.panelMessageHandler(['searchFilterChanged', '@slava'])
+        assert.deepStrictEqual(isShown(state), ['Call Slava', 'Meeting notes'], 'precondition: narrowed off the search path too')
+        mark = state.gets.length
+        await state.noteChangeHandler({ id: isId(5) })
+        assert.strictEqual(noteReads(mark, isId(5)), 1, 'inline terms alone: judged here, so the note is read')
+        assert.strictEqual(state.triggers.optimisticHeld().itemOverlay, false, 'never read by the index: no entry either way')
+        assert.ok(!isShown(state).includes('Unread'), 'so it is not drawn on its say-so')
+        await state.noteChangeHandler({ id: isId(2) })
+        assert.strictEqual(state.triggers.optimisticHeld().itemOverlay, true, 'a note read at this very version, without a matching line, is judged out at once')
+        // A create: the index cannot have read it, so noteMatchesView answers false and nothing is inserted from the POST's answer.
+        for (const [typed, inserted] of [['@slava', false], ['', true]]){
+            const mobile = await isRun({ require: mobileRequire, versionInfo: { version: '3.7.0', platform: 'mobile' }, eventsUnavailable: true })
+            isFill(mobile)
+            await mobile.panelMessageHandler(['notebookFilterChanged', isFolder])
+            await mobile.panelMessageHandler(['searchFilterChanged', typed])
+            await mobile.panelMessageHandler(['newTodoClicked'])
+            assert.ok(mobile.dataPosts.some(post => post.path[0] === 'notes' && post.path.length === 1), `${typed || 'nothing typed'}: the to-do is created`)
+            assert.strictEqual(isHtml(mobile).includes('data-todo-id="created-1"'), inserted, typed ? 'under an inline filter it is not inserted unjudged' : 'with nothing typed it is, as before')
+        }
+    })
+
+    await test('inline tag search (dropdown): the triggers, the bare-prefix rendering, negation and the duplicate skip - head and tail byte-identical', () => {
+        const at = (text, caret) => SearchTokens.inlineTokenAt(text, caret === undefined ? text.length : caret)
+        assert.deepStrictEqual(at('milk @Sl'), { kind: '@', sign: '', partial: 'Sl', hasQuote: false, start: 5, end: 8 }, 'a word starting with @')
+        assert.deepStrictEqual(at('-+a'), { kind: '+', sign: '-', partial: 'a', hasQuote: false, start: 0, end: 3 }, 'negated: the span starts at the -')
+        assert.deepStrictEqual(at('#'), { kind: '#', sign: '', partial: '', hasQuote: false, start: 0, end: 1 }, 'the bare prefix opens the list')
+        assert.deepStrictEqual(at('@Slava rest', 3), { kind: '@', sign: '', partial: 'Sl', hasQuote: false, start: 0, end: 6 }, 'the caret mid-word: the whole word is the span')
+        assert.deepStrictEqual(at('x from:to'), { kind: 'from', sign: '', partial: 'to', hasQuote: false, start: 2, end: 9 })
+        assert.deepStrictEqual([at('to:').kind, at('box:').kind], ['to', 'box'])
+        for (const text of ['mail@home', 'milk', 'tag:x', '//2026', '@sl ', 'From:x', 'abox:1']) assert.strictEqual(at(text), null, `"${text}" opens nothing`)
+        assert.deepStrictEqual(['@', '+', '#', '//', 'tag', 'from'].map(SearchTokens.isBarePrefix), [true, true, true, true, false, false])
+        assert.deepStrictEqual([SearchTokens.renderToken('@', 'Slava'), SearchTokens.renderToken('#', 'Proj/sub'), SearchTokens.renderToken('+', 'A"B')],
+            ['@Slava', '#Proj/sub', '+AB'], 'prefix and name: no colon, no quotes')
+        assert.strictEqual(SearchTokens.renderToken('tag', 'x'), 'tag:x', 'a field is written as it always was')
+        const apply = (query, values, caret) => SearchTokens.buildTokenInsertion(query, at(query, caret), values).value
+        assert.strictEqual(apply('any:1 milk -tag:done @Sl', ['Slava', 'Ann']), 'any:1 milk -tag:done @Slava @Ann ', 'the head comes back untouched')
+        assert.strictEqual(apply('@Sl  and "more text"', ['Slava'], 3), '@Slava   and "more text"', 'and the tail, double space and all')
+        assert.strictEqual(apply('@slava @Sl', ['Slava', 'Ann']), '@slava @Ann ', 'a name already typed is skipped, in any casing')
+        assert.strictEqual(apply('@slava -@Sl', ['Slava']), '@slava -@Slava ', 'negated: inserted as -@name, which a positive term does not suppress')
+        assert.strictEqual(apply('-@slava -@S', ['Slava']), '-@slava ', 'while the same negation is skipped')
+        assert.strictEqual(apply('-@slava @S', ['Slava']), '-@slava @Slava ', 'nor does a negation suppress the positive')
+        assert.strictEqual(apply('tag:slava @S', ['slava']), 'tag:slava @slava ', 'tag:slava is another term')
+        assert.strictEqual(apply('box:', ['0']), 'box:0 ', 'box: takes its value after the colon')
+        assert.strictEqual(apply('from:to', ['today']), 'from:today ')
+        assert.deepStrictEqual(SearchTokens.inlineChoices('box', '').map(choice => choice.insert), ['0', '1'], 'box: offers the two states')
+        assert.ok(/open/.test(SearchTokens.inlineChoices('box', '0')[0].label) && /ticked/.test(SearchTokens.inlineChoices('box', '1')[0].label), 'named')
+        assert.deepStrictEqual(SearchTokens.inlineChoices('from', '').map(choice => choice.insert), ['today', 'tomorrow', 'yesterday', 'day+7', 'day-7'])
+        assert.deepStrictEqual(SearchTokens.inlineChoices('to', 'DAY-').map(choice => choice.insert), ['day-7'], 'narrowed by what is typed, in any casing')
+        assert.deepStrictEqual(SearchTokens.inlineChoices('to', 'day').map(choice => choice.insert), ['today', 'yesterday', 'day+7', 'day-7'], 'as a part of the value, as every list narrows')
+        assert.deepStrictEqual(SearchTokens.inlineChoices('@', ''), [], 'the names come from the host')
+        assert.deepStrictEqual(['@', '#', 'from', 'box'].map(SearchTokens.filterPlaceholder), ['Filter @ tags...', 'Filter # tags...', 'Filter days...', 'Filter...'])
+    })
+
+    await test('inline tag search (webview): the new triggers open only while the island says the feature is on, and the names take the title: round-trip', () => {
+        const source = handlerBody('readSearchData') + '\n}\n' + handlerBody('tokenAtCaret') + '\n}\nreturn tokenAtCaret'
+        const tokenAtCaretWith = (islandText) => new Function('document', 'window', source)({ getElementById: () => ({ textContent: islandText }) }, { SearchTokens })
+        const on = tokenAtCaretWith('{"tags":[],"notebooks":[],"inlineTags":true}')
+        const off = tokenAtCaretWith('{"tags":[],"notebooks":[]}')
+        for (const text of ['milk @Sl', '-#p', 'box:', 'from:to']) assert.strictEqual(off(text, text.length), null, `off: "${text}" opens nothing`)
+        assert.deepStrictEqual(on('milk @Sl', 8), SearchTokens.inlineTokenAt('milk @Sl', 8), 'on: the pure module decides')
+        assert.deepStrictEqual(on('-#p', 3).sign, '-')
+        for (const text of ['tag:wo', 'notebook:"Fam', 'title:x']){
+            assert.deepStrictEqual(on(text, text.length), off(text, text.length), `"${text}" is read as it always was`)
+            assert.ok(off(text, text.length), `"${text}" still opens its list`)
+        }
+        assert.ok(handlerBody('readSearchData').includes('inlineTags: !!data.inlineTags'), 'the reader surfaces the flag')
+        assert.ok(handlerBody('onSearchInput').includes("if (token.kind === 'title' || window.SearchTokens.isBarePrefix(token.kind)){ requestTitleSuggestions(input, token); return }"),
+            'the @ / + / # names take the title: round-trip - no second path')
+        const request = handlerBody('requestTitleSuggestions')
+        assert.ok(request.includes("kind === 'title' ? ['searchTitleSuggestions', partial] : ['inlineTagSuggestions', kind, partial]"), 'asking the host for the kind\'s names')
+        assert.ok(request.includes('current.kind !== kind || current.partial !== partial'), 'and dropping an answer for a token no longer under the caret')
+        assert.ok(handlerBody('suggestionsFor').includes('window.SearchTokens.inlineChoices(token.kind, token.partial)'), 'box: / from: / to: from the pure module')
+    })
+
+    await test('inline tag search (host): the @ / + / # names come from the index - sorted, at most 200, the count in the label, nested parents included, no data call', async () => {
+        const state = await isRun()
+        const index = global.CockpitInlineTagIndex
+        const many = Array.from({ length: 250 }, (_, i) => `- [ ] @N${String(i).padStart(3, '0')} task`).join('\n')
+        index.offerBody(isId(1), 1001, many + '\n#Proj/sub one\n#proj two')
+        index.offerBody(isId(3), 1003, '@n000 again')
+        const mark = state.gets.length
+        const all = await state.panelMessageHandler(['inlineTagSuggestions', '@', ''])
+        assert.strictEqual(all.length, 200, 'capped at the webview\'s own 200')
+        assert.deepStrictEqual(all[0], { insert: 'N000', label: '@N000 (2)' }, 'the name to insert without its prefix; the label as first written, with its count')
+        assert.deepStrictEqual(all.map(row => row.insert), all.map(row => row.insert).slice().sort(), 'sorted')
+        assert.deepStrictEqual((await state.panelMessageHandler(['inlineTagSuggestions', '@', 'n24'])).map(row => row.insert),
+            Array.from({ length: 10 }, (_, i) => 'N24' + i), 'narrowed by what follows the prefix, in any casing')
+        assert.deepStrictEqual(await state.panelMessageHandler(['inlineTagSuggestions', '#', 'pro']),
+            [{ insert: 'Proj', label: '#Proj (2)' }, { insert: 'Proj/sub', label: '#Proj/sub (1)' }], 'a nested tag brings its parent')
+        assert.deepStrictEqual(await state.panelMessageHandler(['inlineTagSuggestions', '+', '']), [], 'a kind with no names: an empty list')
+        assert.strictEqual(state.gets.length, mark, 'answered from memory: no data call')
+        const off = await isRun(null, { inlineTags: false })
+        assert.deepStrictEqual(await off.panelMessageHandler(['inlineTagSuggestions', '@', '']), [], 'off: nothing')
+    })
+
     await test('search dropdown: ONE insertion path - the webview delegates the text decision to the pure module', () => {
         // No second copy of the quoting / splicing logic in the webview, or the tests above would stop covering
         // what actually ships.

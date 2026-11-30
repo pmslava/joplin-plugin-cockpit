@@ -241,9 +241,11 @@ function readStoreTodos(showCompleted, showNoDue, excludedSet, notebooks){
     return items.sort((first, second) => (first.todo_due - second.todo_due) || compareIds(first.id, second.id))
 }
 
-function readStoreNotes(limit, excludedSet, notebooks, range?){
+function readStoreNotes(limit, excludedSet, notebooks, range?, ids?){
     var items = filterExcluded(applyNoteNarrowing(getStoreModel().notes()), excludedSet)
     if (notebooks) items = items.filter(item => notebooks.ids.has(item.parent_id))
+    // An id set (getNotes' opts.inlineIds, 2.12): only these notes, taken before the cap, so the cap keeps the newest of THEM.
+    if (ids) items = items.filter(item => ids.has(item.id))
     // A range read (getNotes' opts.range): the notes created and/or last updated inside the days on screen, every one of them (the caller passes no
     // limit, so `more` stays false).
     if (range) items = items.filter(item => inNoteRange(item, range))
@@ -605,11 +607,16 @@ export async function getNotes(searchCriteria, fast?, useCache?, opts?){
     var storeNotebooks = fromStore && storeView ? storeView.notebooks : null
     // The range read (2.11) is a store read; off the store the option is ignored, the key left as it was.
     var range = fromStore && opts && opts.range ? opts.range : null
+    // opts.inlineIds (2.12, { key, ids }): the ids of the notes whose inline-tag lines answer the panel's typed filter (fetchSectionNotes). On the
+    // store the section reads exactly those, so a match older than the newest `limit` is found; the key names the filter and the index generation
+    // the set was taken at. Off the store the option is ignored and the caller narrows the rows it gets.
+    var inlineIds = fromStore && opts && opts.inlineIds ? opts.inlineIds : null
     if (fromStore){
         var revision = getStoreModel().revision
         dropStaleStoreEntries(revision)
         var rangeKey = range ? `|r${range.fromMs}-${range.toMs}${range.byCreated ? "c" : ""}${range.byUpdated ? "u" : ""}` : ""
         cacheKey = storeCacheKey(revision, `x${excluded.clauses}|nb${storeNotebooks ? storeNotebooks.key : ""}|n${limit}${scanKeySuffix(opts)}${rangeKey}`)
+        if (inlineIds) cacheKey += `|il${inlineIds.key}`
     }
     var allNotes;
     var more = false
@@ -624,7 +631,7 @@ export async function getNotes(searchCriteria, fast?, useCache?, opts?){
         if (fromStore){
             // The mirror, newest first and capped exactly as the listing would be (see readStoreNotes): no data call, "show more" included.
             // A scan takes every candidate; the caller caps what passes the filter. A range read takes every note of its days, uncapped.
-            var stored = readStoreNotes(scan || range ? 0 : limit, excluded.set, storeNotebooks, range)
+            var stored = readStoreNotes(scan || range ? 0 : limit, excluded.set, storeNotebooks, range, inlineIds ? inlineIds.ids : null)
             allNotes = stored.items
             more = stored.more
         } else if (unfiltered){

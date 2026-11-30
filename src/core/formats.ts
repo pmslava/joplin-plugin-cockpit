@@ -8,6 +8,7 @@ import joplin from "api";
 import { checkboxCategoryShown, getTodos, getNotes, getExcludedNotebookIdSet, getNotebookMap, knownCheckboxCounts, notebookWithDescendants, searchOutsideFilters, searchExcludedNotebooks, viewCriteria } from "./joplin";
 import { viewKeyFor } from "./optimistic";
 import { countGroupingPass } from "./instrument";
+import { inlineIndex, inlineIndexGeneration } from "./inlineTagIndex";
 import { escapeHtml, dropTargetAttributes, headingContextAttributes, isDayKey, daySelectAttribute } from "./html";
 import {
     CalendarViewState,
@@ -29,6 +30,8 @@ const { horizonPlan, horizonOf, kindOf, dropDateFor, dropEndDateFor } = require(
 // The pure rules of the notes on dates (2.11): which days a note is drawn on and how a list's groups take them in. Bundled the same way, from the
 // same UMD file the harness unit-tests.
 const { noteSlots, slotsByDay, mergeGroups, placeRows } = require("./noteSlots");
+// The inline-tag rules (2.12): whether a stored line answers the typed filter (matchLine), and the filter's cache-key spelling (filterKey).
+const InlineTagRules = require("./inlineTags");
 
 export { escapeHtml } from "./html";
 
@@ -177,6 +180,47 @@ function reportUnread(viewState, unread){
  ***************************************************************************************************************************************************/
 export function renderCheckboxScanLine(unread){
     return `<p class="notes-more-message" id="checkboxScan">Reading the checkboxes inside ${formatCount(unread)} note${unread === 1 ? "" : "s"}…</p>`
+}
+
+/** Inline-tag narrowing (2.12) *********************************************************************************************************************
+ * A typed inline filter (viewState.inlineFilter, parseQuery's `filter`, panel.ts) narrows the list to the notes and to-dos with a line it accepts,  *
+ * as tag: narrows to the tagged ones (brief section 6, decision 2). The lines are the index's (core/inlineTagIndex.ts); a note it has not read    *
+ * yet holds none, so it is left out until it has been - and the panel says so while reads are pending (renderInlineTagScanLine).                   *
+ *                                                                                                                                                  *
+ * inlineLinesMatching is THE ONE predicate: the narrowing here, the id set of the Notes section's store read and the panel's noteMatchesView all   *
+ * ask it, so the List round refines which lines count (decision 6: a ticked line follows the completed switches unless box: is typed) in one      *
+ * place. narrowToInlineMatches hands back the very same array when no filter is typed, so a view without one is the list it was.                  *
+ * inlineMatchingNoteIds is the ids of every note with such a line, for the store read that finds a match past the newest notesLimit.               *
+ ***************************************************************************************************************************************************/
+export function inlineLinesMatching(id, filter){
+    var lines = inlineIndex().linesOf(id)
+    if (!filter) return lines
+    var today = toISODate(new Date())
+    return lines.filter(line => InlineTagRules.matchLine(line, filter, today))
+}
+
+export function narrowToInlineMatches(items, filter){
+    if (!filter) return items
+    return items.filter(item => inlineLinesMatching(item.id, filter).length > 0)
+}
+
+export function inlineMatchingNoteIds(filter){
+    return inlineIndex().idsWithLines().filter(id => inlineLinesMatching(id, filter).length > 0)
+}
+
+// The Notes section's store read by those ids (getNotes' opts.inlineIds): the set, and a key naming the filter and the index generation it was
+// taken at, so a cached read is never served once the lines have changed. null without a filter, which leaves the read as it was.
+function inlineIdsFor(filter){
+    if (!filter) return null
+    return { key: `${InlineTagRules.filterKey(filter)}|g${inlineIndexGeneration()}`, ids: new Set(inlineMatchingNoteIds(filter)) }
+}
+
+/** renderInlineTagScanLine (2.12) ******************************************************************************************************************
+ * The status line drawn above the list while the inline-tag index still has notes to read under a view that draws from it, in the checkbox scan    *
+ * line's shape.                                                                                                                                    *
+ ***************************************************************************************************************************************************/
+export function renderInlineTagScanLine(pending){
+    return `<p class="notes-more-message" id="inlineTagScan">Reading inline tags in ${formatCount(pending)} note${pending === 1 ? "" : "s"}…</p>`
 }
 
 /** renderTodoCapFooter (2.7.1) *********************************************************************************************************************
@@ -669,6 +713,8 @@ abstract class BaseFormat {
         var checkboxFilter = checkboxFilterActive(quickFilters)
         var showsNothing = checkboxFilterShowsNothing(quickFilters)
         var scanning = scanOptions(this.viewState, quickFilters)
+        // The inline filter typed into the panel's search (2.12), null for the overview markdown, which never reads the typed search.
+        var inlineFilter = !isMarkdown && this.viewState ? (this.viewState as any).inlineFilter || null : null
         // The overview-note markdown never renders checkbox rings (getTodoString emits a plain "- [ ] [title]"
         // list), so generating it must NOT fetch a single note body. Forcing fast here cuts that dependency:
         // the whole refreshNoteData pass - one search per profile with a noteID - fetches zero bodies. On the
@@ -700,6 +746,7 @@ abstract class BaseFormat {
         var undrawn = isMarkdown ? null
             : showsNothing ? everyRowId
             : checkboxFilter ? (fetched) => this.nonCandidateTodoIds(fetched, notebooks, notebookFilter, switches)
+            : inlineFilter ? (fetched) => this.undrawnInlineTodoIds(this.narrowTodos(fetched, notebooks, notebookFilter, switches), inlineFilter)
             : (fetched) => this.undrawnTodoIds(this.narrowTodos(fetched, notebooks, notebookFilter, switches))
         var todos = await getTodos(showAnyCompleted, this.profile.showNoDue, searchCriteria, fast, useCache, { fillCounts: fillCounts, priorityStart: priorityStart, viewKey: viewKey, keepMistypedRows: keepMistypedRows, storeView: storeView, ringsChangedOnly: ringsChangedOnly, undrawn: undrawn, scan: scanning.scan, scanIsCurrent: scanning.scanIsCurrent, scanPass: scanning.scanPass })
         todos = this.narrowTodos(todos, notebooks, notebookFilter, switches)
@@ -712,6 +759,9 @@ abstract class BaseFormat {
             todos = judged.shown
             reportUnread(this.viewState, judged.unread)
         }
+        // The inline filter (2.12), after the checkbox judgement and before any drawing cap, so the cap, the footers and the calendars count the
+        // narrowed list too. Without a filter the list is handed back untouched.
+        todos = narrowToInlineMatches(todos, inlineFilter)
         // Record the fully-filtered set so the panel can detect an empty view (the outside-results trigger)
         // without re-running the query. Kept here, the single choke point every renderHtml path passes through.
         this.lastFetchedTodos = todos
@@ -725,6 +775,18 @@ abstract class BaseFormat {
     private nonCandidateTodoIds(fetched, notebooks, notebookFilter, switches){
         var kept = new Set(this.narrowTodos(fetched, notebooks, notebookFilter, switches).map(todo => todo.id))
         return new Set(fetched.filter(todo => !kept.has(todo.id)).map(todo => todo.id))
+    }
+
+    /** undrawnInlineTodoIds (2.12) *****************************************************************************************************************
+     * The ring fill's skip list under an inline filter: the cap is laid out over the rows the filter keeps, as the drawing lays it out (a row     *
+     * deep in a long group that the filter keeps is drawn, so its ring is read), and the rows the filter drops are skipped too - nobody sees them. *
+     ***********************************************************************************************************************************************/
+    private undrawnInlineTodoIds(narrowed, inlineFilter){
+        var shown = narrowToInlineMatches(narrowed, inlineFilter)
+        var ids = this.undrawnTodoIds(shown)
+        var kept = new Set(shown.map(todo => todo.id))
+        for (var todo of narrowed) if (!kept.has(todo.id)) ids.add(todo.id)
+        return ids
     }
 
     /** narrowTodos *********************************************************************************************************************************
@@ -1398,7 +1460,11 @@ export async function fetchSectionNotes(profile, viewState, range?){
     var noteRange = range && notesOnDates(profile) && (profile.displayFormat === "week" || profile.displayFormat === "month")
         ? { fromMs: range.fromMs, toMs: range.toMs, byCreated: !!profile.notesOnCreated, byUpdated: !!profile.notesOnUpdated }
         : null
-    var fetched = await getNotes(searchCriteria, fast, useCache, { range: noteRange, fillCounts: fillCounts, priorityStart: 0, viewKey: notesViewKey, keepMistypedRows: viewState ? !!viewState.keepMistypedRows : false, limit: notesLimit, listingNotebooks: listingNotebooks, storeView: storeView, ringsChangedOnly: viewState ? viewState.ringsChangedOnly || null : null, scan: scanning.scan, scanFilters: scanning.scan ? quickFilters : null, scanIsCurrent: scanning.scanIsCurrent, scanPass: scanning.scanPass, undrawn: showsNothing ? everyRowId : null })
+    // The inline filter (2.12): on the note store the section is read by the ids of the notes with a matching line (inlineIds), so a match older
+    // than the newest notesLimit is found; on the search and the listing the rows read are narrowed below. Without a filter, no option at all.
+    var inlineFilter = viewState ? viewState.inlineFilter || null : null
+    var inlineIds = inlineIdsFor(inlineFilter)
+    var fetched = await getNotes(searchCriteria, fast, useCache, { range: noteRange, fillCounts: fillCounts, priorityStart: 0, viewKey: notesViewKey, keepMistypedRows: viewState ? !!viewState.keepMistypedRows : false, limit: notesLimit, listingNotebooks: listingNotebooks, storeView: storeView, ringsChangedOnly: viewState ? viewState.ringsChangedOnly || null : null, scan: scanning.scan, scanFilters: scanning.scan ? quickFilters : null, scanIsCurrent: scanning.scanIsCurrent, scanPass: scanning.scanPass, undrawn: showsNothing ? everyRowId : null, ...(inlineIds ? { inlineIds: inlineIds } : {}) })
     var notes = fetched.notes
     for (var note of notes){
         var notebook = notebooks.get(note.parent_id)
@@ -1418,12 +1484,16 @@ export async function fetchSectionNotes(profile, viewState, range?){
         var judged = judgeCheckboxRows(notes, quickFilters)
         reportUnread(viewState, judged.unread)
         // The limit keeps the most recently updated of the notes that pass, in the order the store and the listing keep them (newest first, then
-        // the id descending), and anything past it is "more" - as is whatever the search's bound left unread (fetched.more).
-        notes = judged.shown.sort((first, second) => (second.user_updated_time - first.user_updated_time) || (first.id < second.id ? 1 : first.id > second.id ? -1 : 0))
+        // the id descending), and anything past it is "more" - as is whatever the search's bound left unread (fetched.more). The inline filter
+        // (2.12) narrows them first, after the judgement and before the limit, as it does the to-dos.
+        notes = narrowToInlineMatches(judged.shown, inlineFilter).sort((first, second) => (second.user_updated_time - first.user_updated_time) || (first.id < second.id ? 1 : first.id > second.id ? -1 : 0))
         if (notesLimit && notes.length > notesLimit && !fetched.ranged){
             more = true
             notes = notes.slice(0, notesLimit)
         }
+    } else {
+        // No checkbox filter: the inline filter (2.12) alone, on the rows the fetch read (on the store already only the matching ones).
+        notes = narrowToInlineMatches(notes, inlineFilter)
     }
     if (viewState && viewState.sort){
         notes.sort(itemComparator(viewState.sort))

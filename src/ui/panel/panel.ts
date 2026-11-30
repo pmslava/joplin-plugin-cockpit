@@ -15,7 +15,8 @@ import { applyLocalCreate, applyLocalRemoval, applyLocalWrite, isReady as isStor
 import { getSyncStatus } from "../../core/syncStatus";
 import { createProfile, getAllProfiles, getProfile, updateProfile } from "../../core/database";
 import { getEditorInitial, openDeleteDialog, openEditor } from "../editor/editor";
-import { TODO_DRAW_BUDGET, TODO_SECTION_BATCH, checkboxFilterActive, completedSwitches, escapeHtml, fetchSectionNotes, getFormatter, isCalendarFormat, notesOnDates, renderCheckboxScanLine, renderNotesSection, renderOutsideResultsSection, renderRevealedNoteSection, stepCalendarAnchor } from "../../core/formats";
+import { TODO_DRAW_BUDGET, TODO_SECTION_BATCH, checkboxFilterActive, completedSwitches, escapeHtml, fetchSectionNotes, getFormatter, inlineLinesMatching, isCalendarFormat, notesOnDates, renderCheckboxScanLine, renderInlineTagScanLine, renderNotesSection, renderOutsideResultsSection, renderRevealedNoteSection, stepCalendarAnchor } from "../../core/formats";
+import { inlineIndex, inlineIndexPending, inlineSyntax, isInlineTagsEnabled } from "../../core/inlineTagIndex";
 import { toISODate, fromISODate } from "../../core/calendar";
 import { forgetCurrentProfileID, getCreateButtonClickRoute, getCreateButtonRightClickRoute, getCurrentProfileID, getCustomCss, getDayStartTime, setCurrentProfileID, gestureTraceAvailable, gestureTraceSettingKey, isNewTodoDueOnSelectedDay } from "../../core/settings";
 import { buildThemeCss } from "../../core/theme";
@@ -29,6 +30,9 @@ import { iconButton, icons } from "../icons";
 // file the Node harness unit-tests, so the drop path and the tests share one implementation). Webpack bundles it in.
 const { sequenceBetween, betweenBounds } = require("../../core/between");
 const { drawnRange } = require("../../core/noteSlots");
+// The inline-tag rules (2.12): the typed search split into what Joplin reads and the inline filter (parseQuery), and a tag's kind for the
+// dropdown's names (kindOf). The same UMD file the index, the formats and the harness use.
+const InlineTagRules = require("../../core/inlineTags");
 
 /** Variable Declaration ***************************************************************************************************************************/
 var panel = null;
@@ -210,6 +214,70 @@ var searchFilter = ""
  ***************************************************************************************************************************************************/
 export function getPanelSearchFilter(){
     return searchFilter
+}
+
+/** searchParts / getPanelSearchRest / getPanelInlineFilter (2.12) **********************************************************************************
+ * The committed search split in two (parseQuery in core/inlineTags.js): `rest`, what Joplin reads, and `filter`, the inline-tag terms Cockpit     *
+ * answers from its own index (`@Slava`, `+AB`, `#Proj`, `from:`, `to:`, `box:`), or null. The typed text itself stays what it always was - the    *
+ * field shows it, "Save view into" saves it as panelSearch, the header baseline and the asterisk compare it - and only what QUERIES or ROUTES     *
+ * reads `rest`: the two fetches (through the view state), the triggers (storeServedConsumers in timer.ts), isLocallyEvaluableView, the           *
+ * outside-filters peek. So a view whose text is inline terms alone has an empty rest and stays on the note store, as if nothing were typed.        *
+ *                                                                                                                                                  *
+ * One derivation, kept beside the text and made again only when one of its inputs moves: the text (a commit, a profile's panelSearch, a reveal's  *
+ * clear), the switch, the compiled syntax (a pattern setting), or the local day (`from:today` names another day after midnight; the redraw stamp's *
+ * day already makes the tick draw then). With the switch off nothing is parsed at all: rest IS the text, so every query, route and cache key is    *
+ * the one 2.11.1 built.                                                                                                                            *
+ ***************************************************************************************************************************************************/
+var searchPartsMemo = { typed: null, syntaxKey: "", today: "", parts: { rest: "", filter: null } }
+
+function searchParts(): { rest: string, filter: any } {
+    if (!isInlineTagsEnabled()) return { rest: searchFilter, filter: null }
+    var syntax = inlineSyntax()
+    var today = toISODate(new Date())
+    if (searchPartsMemo.typed !== searchFilter || searchPartsMemo.syntaxKey !== syntax.key || searchPartsMemo.today !== today){
+        searchPartsMemo = { typed: searchFilter, syntaxKey: syntax.key, today: today, parts: InlineTagRules.parseQuery(searchFilter, syntax, true, today) }
+    }
+    return searchPartsMemo.parts
+}
+
+export function getPanelSearchRest(): string {
+    return searchParts().rest
+}
+
+export function getPanelInlineFilter(){
+    return searchParts().filter
+}
+
+/** panelViewUsesInlineData (2.12) ******************************************************************************************************************
+ * Whether the panel's current view draws from the inline-tag index: today, while an inline term is typed. The index asks it (through the probe it *
+ * is handed after the merge, see the TODO below) to decide whether a change of its lines needs a render, and the panel to decide whether to show  *
+ * the "Reading inline tags" line. The List round widens it with the header button's dated lines (brief section 7: "the view uses inline data").   *
+ ***************************************************************************************************************************************************/
+export function panelViewUsesInlineData(): boolean {
+    return !!getPanelInlineFilter()
+}
+// TODO(manager, 2.12 merge): when inlineTagIndex.ts exports setInlineViewProbe, wire it here: setInlineViewProbe(panelViewUsesInlineData)
+
+/** inlineTagSuggestions (2.12) *********************************************************************************************************************
+ * The search field's @ / + / # list: the names of that kind the index holds (names() in core/inlineTags.js: sorted, nested parents included, each *
+ * with how many lines carry it), narrowed to those containing what is typed after the prefix, at most 200 - the webview's own cap. Each is         *
+ * { insert, label }: the name without its prefix (the webview writes the prefix back, renderToken in searchTokens.js) and the name as first       *
+ * written with its count. A two-way message like the title: list: the names can be many, and nothing about them rides in every render's island.  *
+ ***************************************************************************************************************************************************/
+const inlineSuggestionLimit = 200
+
+export function inlineTagSuggestions(prefix, partial){
+    var kind = InlineTagRules.kindOf(String(prefix || ""))
+    if (!isInlineTagsEnabled() || kind === "other" || kind === "slash") return []
+    var needle = String(partial || "").toLowerCase()
+    var answer = []
+    for (var name of inlineIndex().names(kind)){
+        var value = name.label.replace(/^[@+#]/, "")
+        if (needle && value.toLowerCase().indexOf(needle) < 0) continue
+        answer.push({ insert: value, label: `${name.label} (${name.count})` })
+        if (answer.length >= inlineSuggestionLimit) break
+    }
+    return answer
 }
 
 /** revealedNote / revealID (cockpit.revealNote) ****************************************************************************************************
@@ -774,6 +842,9 @@ async function eventHandler(message){
     } else if (message[0] == 'searchTitleSuggestions'){
         // A two-way round-trip: the webview awaits this handler's return value (title: autocomplete).
         return await searchTitleSuggestions(String(message[1] || ""))
+    } else if (message[0] == 'inlineTagSuggestions'){
+        // The same kind of round-trip for the @ / + / # names (2.12), answered from the index in memory: no data call at all.
+        return inlineTagSuggestions(message[1], message[2])
     } else if (message[0] == 'searchFilterChanged'){
         searchFilter = String(message[1] || "").trim()
         lastScrollTop = 0
@@ -1131,7 +1202,8 @@ function completedBucketOf(record){
  * type visibility and completed switches ARE locally evaluable (see noteMatchesView), so a view with no search text can be reasoned about directly.    *
  ***************************************************************************************************************************************************/
 function isLocallyEvaluableView(profile){
-    return !String(profile.searchCriteria || "").trim() && !String(searchFilter || "").trim()
+    // The rest of the typed text (2.12): inline terms are answered from the index, which noteMatchesView reads, so they leave a view evaluable.
+    return !String(profile.searchCriteria || "").trim() && !String(getPanelSearchRest() || "").trim()
 }
 
 /** noteMatchesView *********************************************************************************************************************************
@@ -1160,6 +1232,10 @@ function noteMatchesView(record, profile, notebooks, excludedSet, filter, viewFi
         var known = knownCheckboxCounts(record.id)
         if (!known || !checkboxCategoryShown(viewFilters, known)) return false
     }
+    // An inline filter typed (2.12): the note must hold a line the filter accepts, as the index knows it. A note the index has not read holds no
+    // line here, so it answers false - no entry puts it on screen unjudged - and the store's render brings it in once it has been read.
+    var inlineFilter = getPanelInlineFilter()
+    if (inlineFilter && !inlineLinesMatching(record.id, inlineFilter).length) return false
     if (record.is_todo){
         if ((!record.todo_due || record.todo_due <= 0) && !profile.showNoDue) return false
         if (record.todo_completed && record.todo_completed > 0) return !!completedSwitches(profile, viewFilters)[completedBucketOf(record)]
@@ -1189,6 +1265,16 @@ function checkboxCountsUnknown(record, viewFilters){
 
 function withoutCheckboxFilter(viewFilters){
     return viewFilters ? { ...viewFilters, openCheckboxes: true, doneCheckboxes: true, noCheckboxes: true } : viewFilters
+}
+
+/** inlineLinesUnknown (2.12) ***********************************************************************************************************************
+ * The same question for an inline filter: one is typed and the index holds the note's lines for another version of it (its stamp is the            *
+ * user_updated_time it read the body at), or none at all. An edit may have added or removed the very line the filter asks for, so such a change    *
+ * writes no entry either way and is left to the render that follows, which reads the index once the note has been read again.                      *
+ ***************************************************************************************************************************************************/
+function inlineLinesUnknown(record){
+    if (!getPanelInlineFilter()) return false
+    return inlineIndex().stampOf(record.id) !== record.user_updated_time
 }
 
 /** insertCreatedItemOptimistically *****************************************************************************************************************
@@ -1273,6 +1359,10 @@ export async function reconcileExternalNoteChange(noteID){
             // Gone, not merely out of view: the record is deliberately NOT carried, since noteMatchesView cannot
             // see a trash flag and re-judging the entry by it would put the trashed row back on screen.
             removeOptimisticItem(noteID, !!note.is_todo, viewKey)
+        } else if (inlineLinesUnknown(note)){
+            // Under an inline filter (2.12), lines the index holds for another version of the note: not judged here, any stale entry goes.
+            clearOptimisticItem(noteID)
+            return false
         } else if (checkboxCountsUnknown(note, viewQuickFilters) && noteMatchesView(note, profile, notebooks, await getExcludedNotebookIdSet(), viewFilter, withoutCheckboxFilter(viewQuickFilters))){
             // In the view by everything but its checkboxes, which are not known for this version (2.10): not judged here - as on a view that
             // needs a search, any stale entry goes and the search rules.
@@ -1325,6 +1415,9 @@ async function applyTypeFlipOptimistically(record){
             // The row was the stale row of an already-trashed note: suppress it (with no record to re-judge by,
             // for the reason given in removeOptimisticItem) rather than pinning a trashed note in the panel.
             removeOptimisticItem(record.id, !!record.is_todo, viewKey)
+        } else if (inlineLinesUnknown(record)){
+            // Under an inline filter (2.12), lines the index holds for another version of the note: no entry, the caller's repaint decides.
+            return false
         } else if (checkboxCountsUnknown(record, viewQuickFilters) && noteMatchesView(record, profile, await getNotebookMap(), await getExcludedNotebookIdSet(), viewFilter, withoutCheckboxFilter(viewQuickFilters))){
             // In the view by everything but its checkboxes, which are not known for this version (2.10): not judged here - no entry, so the
             // caller's ordinary repaint and the search decide.
@@ -1701,7 +1794,10 @@ async function renderPanelData(options?){
     // the row from BOTH sections for the whole index lag (the user's own type flip would look like a delete).
     // Such a view therefore keeps the row where the index still files it, exactly as before the re-check existed;
     // the two lists can never both hold it, since the index answers type:todo and type:note from one stale value.
-    var panelViewState = { ...calendarViewState, notebookFilter: viewNotebookFilter, searchFilter: searchFilter, sort: { field: sortField, direction: sortDirection }, fastCheckboxCounts: fast, fillCounts: fillCounts, priorityStart: estimateFirstVisibleIndex(), optimistic: optimistic, isMobile: mobile, keepMistypedRows: !locallyEvaluable, notesLimit: notesLimit, todoLimits: new Map(todoSectionLimits), todoBudget: todoDrawBudget, ringsChangedOnly: ringsChangedOnly, quickFilters: viewQuickFilters, checkboxScan: checkboxScan, scanIsCurrent: checkboxScan ? scanIsCurrent : null, scanPass: checkboxScan ? scanPass : null }
+    // The typed search as this render reads it (2.12, searchParts): searchFilter is what the fetches send to Joplin - the rest, which is the typed
+    // text itself while inline tags are off or none is typed - and inlineFilter the inline terms the formats narrow the rows by (null for none).
+    var viewSearch = searchParts()
+    var panelViewState = { ...calendarViewState, notebookFilter: viewNotebookFilter, searchFilter: viewSearch.rest, inlineFilter: viewSearch.filter, sort: { field: sortField, direction: sortDirection }, fastCheckboxCounts: fast, fillCounts: fillCounts, priorityStart: estimateFirstVisibleIndex(), optimistic: optimistic, isMobile: mobile, keepMistypedRows: !locallyEvaluable, notesLimit: notesLimit, todoLimits: new Map(todoSectionLimits), todoBudget: todoDrawBudget, ringsChangedOnly: ringsChangedOnly, quickFilters: viewQuickFilters, checkboxScan: checkboxScan, scanIsCurrent: checkboxScan ? scanIsCurrent : null, scanPass: checkboxScan ? scanPass : null }
     // The selected-day setting (2.11) makes the list and week views' day headings select a day on a click; the formats read it from here.
     ;(panelViewState as any).selectableDays = await isNewTodoDueOnSelectedDay()
     // Notes on dates (2.11): a profile that shows its notes on the day they were created or last updated (notesOnDates) has the Notes section's
@@ -1721,6 +1817,10 @@ async function renderPanelData(options?){
     }
     // While the scan has rows left to read, one line above the list says how many are still being read (they are left out until they are).
     if (checkboxScan && checkboxScan.unread) todosHtml = renderCheckboxScanLine(checkboxScan.unread) + todosHtml
+    // Likewise while the inline-tag index still has notes to read (2.12) under a view that draws from it: the rows narrowed so far are what is
+    // known, and the line says the rest is coming. The index's own render brings the rest in as it reads (brief section 5).
+    var inlinePending = viewSearch.filter ? inlineIndexPending() : 0
+    if (inlinePending > 0) todosHtml = renderInlineTagScanLine(inlinePending) + todosHtml
     // Both of the view's lists have now consulted the overlay, so a suppress can be judged against the pair of
     // them and retired once neither returns the id (a single merge only ever sees half the answer). The profile's
     // own showNotes is passed on: with no notes section there is no second merge, and nothing that list could
@@ -1736,8 +1836,10 @@ async function renderPanelData(options?){
     // and the markup stays byte-for-byte as before. This is a pure read - no profile, notebook-picker or setting
     // is touched - and it honours the fast option, which is carried in panelViewState for the checkbox rings.
     // A view the scan is still reading is not empty yet (2.10): the peek waits for the scan to say so.
-    var outsideSearchText = String(searchFilter || "").trim()
-    var filteredViewIsEmpty = formatter.getRenderedTodoCount() === 0 && notesHtml === "" && !formatter.drewDatedNotes() && !(checkboxScan && checkboxScan.unread)
+    // The peek searches what Joplin reads (2.12): the rest of the typed text, so a search of inline terms alone runs no peek at all, and an
+    // index still reading is not an empty view yet, as a scan still reading is not.
+    var outsideSearchText = String(viewSearch.rest || "").trim()
+    var filteredViewIsEmpty = formatter.getRenderedTodoCount() === 0 && notesHtml === "" && !formatter.drewDatedNotes() && !(checkboxScan && checkboxScan.unread) && !(inlinePending > 0)
     if (outsideSearchText && filteredViewIsEmpty){
         todosHtml += await renderOutsideResultsSection(profile, panelViewState, outsideSearchText)
     }
@@ -1998,12 +2100,18 @@ async function getControlsHTML(currentProfileID){
     // the days the toggle was public (see resetUnavailableGestureTrace) cannot put the strip on the panel - not
     // even on the first render, before that startup reset has landed.
     var gestureTrace = gestureTraceAvailable && !!(await joplin.settings.value(gestureTraceSettingKey))
+    // Inline tags (2.12): the switch rides in the island as `inlineTags: true` while it is on, and is absent otherwise, so the island of a panel
+    // without the feature is byte for byte the 2.11.1 one. The webview opens the @ / + / # / from: / to: / box: lists only while it is there; the
+    // names themselves come by message (inlineTagSuggestions), never in every render's markup. The field's placeholder names the terms likewise.
+    var inlineTagsOn = isInlineTagsEnabled()
     var searchData = JSON.stringify({
         gestureTrace: gestureTrace,
         tags: tags.map(tag => tag.title),
         notebooks: notebooks.map(notebook => ({ id: notebook.id, title: notebook.title, path: notebook.path })),
         notebookFilter: notebookFilter,
+        ...(inlineTagsOn ? { inlineTags: true } : {}),
     }).replace(/</g, "\\u003c")
+    var searchPlaceholder = inlineTagsOn ? "Search... tag: notebook: title: @ + # from: to: box: — any:1 = OR" : "Search... tag: notebook: title: — any:1 = OR"
     return `
         <section id="profileControls">
             ${getProfileDropdownHTML(await getAllProfiles(), currentProfileID)}
@@ -2015,7 +2123,7 @@ async function getControlsHTML(currentProfileID){
             ${syncButton}
         </section>
         <section id="searchRow">
-            <input id="searchFilter" type="search" placeholder="Search... tag: notebook: title: — any:1 = OR"
+            <input id="searchFilter" type="search" placeholder="${searchPlaceholder}"
                 title="Joplin search syntax, applied with Enter. AND by default; start with any:1 to match ANY term (OR). Also tag:, notebook:, title:, -tag:, plain words."
                 value="${escapeHtml(searchFilter)}"
                 oninput="onSearchInput(this)" onkeydown="onSearchKeyDown(event)"
