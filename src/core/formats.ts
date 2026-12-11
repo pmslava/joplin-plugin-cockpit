@@ -44,7 +44,7 @@ export { escapeHtml } from "./html";
  * e2e/perf-large-vault.spec.ts, 21,000 rows drawn took 21.7 s to paint with 55 s of main-window lag over two and a half minutes, while 2,000 rows  *
  * painted in 8.5 s with under 2 s of lag. The Notes section has been capped at 1,000 rows since 2.6.3 (NOTES_BATCH in panel.ts); the to-do side    *
  * had no cap at all, so a profile showing thousands of to-dos drew every one of them. 2.7.1 caps it at the same size, per group, instead of the    *
- * virtualised list (docs/BRIEF-2.8-virtualised-list.md, shelved by Slava's decision).                                                              *
+ * virtualised list (docs/BRIEF-2.8-virtualised-list.md, shelved by the owner's decision).                                                              *
  *                                                                                                                                                  *
  * A DRAWING cap only. The fetch still returns every to-do (the store answers the whole set cheaply, and a filtered to-do search still pages to its *
  * end, since the search is the one route that understands the query); the cap applies where the rows are drawn, per group, keeping each group's    *
@@ -375,7 +375,7 @@ function renderTodoCapFooter(groupKey, shown, total){
  * draggable:true and is byte-for-byte what renderTodoRow emitted before this was extracted.                                                           *
  *                                                                                                                                                     *
  * options.nativeDrag === false suppresses the draggable attribute and the two drag handlers AND NOTHING ELSE - the selection onmousedown stays, which  *
- * is the whole difference between it and draggable:false. It is what an ORDINARY MOBILE ROW passes, and the third Pixel round is why. Android's        *
+ * is the whole difference between it and draggable:false. It is what an ORDINARY MOBILE ROW passes, and the third device round is why. Android's        *
  * WebView starts a native HTML5 drag from a long press on a draggable element: it fires dragstart (the desktop handler runs, the row is selected and   *
  * a translucent copy of it follows the finger as the platform's drag image) and then CANCELS the touch sequence, so the panel's own 500ms long-press   *
  * timer never fires - no context menu, no armed touch drag, and a heading drop that "works" only because the native drag found the heading's inline    *

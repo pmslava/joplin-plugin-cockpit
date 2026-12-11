@@ -92,7 +92,7 @@
 
     /** THE DISPLAY FORM, DUPLICATED FROM src/core/displayId.js ON PURPOSE.
      *
-     * The "Settings note" field shows the note as "Joplin Cockpit Plugin Settings (310b413d415e40a0a80a883c65bda866)" - its name and the id Cockpit is
+     * The "Settings note" field shows the note as "Joplin Cockpit Plugin Settings (8f3c2a1e7b6d4c5a9e0f1b2c3d4e5f60)" - its name and the id Cockpit is
      * holding - for the same reason the excluded-notebook field does, and by exactly the same rule: the id WHOLE, and 6 to 32 hex characters read back
      * (6 to 32, not 32, because 2.6.1 wrote the first eight characters into these fields and that text must still name the note it named).
      * displayId.js owns that rule and the notebook side requires it; this file is loaded in webviews and by the Node harness on its own and must stay

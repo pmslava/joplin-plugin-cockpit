@@ -69,7 +69,7 @@
     }
 
     // An inline tag term (2.12): an optional leading "-", one of the bare prefixes and a name, as a WHOLE piece. The
-    // prefix is the term's kind, so `@Slava` keys as `@:slava` - never equal to a `name:value` key, which keeps every
+    // prefix is the term's kind, so `@Sloan` keys as `@:sloan` - never equal to a `name:value` key, which keeps every
     // check of the name: terms exactly as it was. `//` is recognised for the duplicate skip only; no list offers it.
     var BARE_TERM_PATTERN = /^(-?)(@|\+|#|\/\/)([^\s"]+)$/
     var BARE_PREFIXES = ['@', '+', '#', '//']
@@ -106,7 +106,7 @@
      ***********************************************************************************************************************************************/
     function renderToken(kind, value){
         var clean = String(value == null ? '' : value).replace(/"/g, '')
-        // An inline tag (2.12) is the prefix and the name, nothing between: `@Slava`, never `@:Slava`. A name holds no whitespace (the tag
+        // An inline tag (2.12) is the prefix and the name, nothing between: `@Sloan`, never `@:Sloan`. A name holds no whitespace (the tag
         // pattern stops at it), so there is nothing to quote, and a quote would make the piece a phrase that no longer reads as a tag.
         if (isBarePrefix(kind)) return String(kind) + clean
         return String(kind) + ':' + (/\s/.test(clean) ? '"' + clean + '"' : clean)

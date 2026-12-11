@@ -11,7 +11,7 @@
  * ({ line, day }, day null for "no day"), because a line with three dates is drawn on three days.                                                 *
  *   - A filter typed: every line matchLine accepts, on each of its dates (inside from:/to: when those are typed), or on no day when it has none.   *
  *     A ticked line follows the completed to-dos (decision 6): it is drawn only while the view's switch for the bucket of that day is on (past,   *
- *     today, future; nodue for a line without a day) - unless box: is typed, which decides alone. The button plays no part: nobody types @Slava   *
+ *     today, future; nodue for a line without a day) - unless box: is typed, which decides alone. The button plays no part: nobody types @Sloan   *
  *     to not see the lines (decision 1).                                                                                                          *
  *   - No filter, the button pressed: the lines with a date, on each of their dates. A ticked line by decision 6; a line without a box is not a    *
  *     task, so it is drawn on a day that is today or later only (decision 5); an open box on a past day is what "overdue" means and is drawn.     *

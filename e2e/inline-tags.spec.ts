@@ -26,8 +26,8 @@ import {
 /**
  * The inline-tag lines in Cockpit's list and the header button (2.12, docs/BRIEF-2.12-inline-tags.md sections 7, 8 and 9), in the real app. The
  * owner: "One more button in the buttons row to show or not show inline tags", "if //duedate - show the name of note/todo in this day and this
- * line under it ... Especially I want to see overdue inline tags with their notes/todos in the OVERDUE part of the list", "when I type "@Slava"
- * ... all lines with "@Slava" should be shown under notes/todos", "Clicking on inline tag line in the list should lead to the note and exact
+ * line under it ... Especially I want to see overdue inline tags with their notes/todos in the OVERDUE part of the list", "when I type "@Sloan"
+ * ... all lines with "@Sloan" should be shown under notes/todos", "Clicking on inline tag line in the list should lead to the note and exact
  * string in this note with this line", "It should be possible to set and unset checkbox on inline tag in the list and it should be
  * checked/unchecked in the todo/note as well."
  *
@@ -64,13 +64,13 @@ test.describe('Inline tag lines in the list (desktop)', () => {
     return date.getTime();
   };
   const REPORT_BODY = [
-    `- [ ] //${Y} @Slava overdue task`,
-    `- [ ] //${T} @Slava today task`,
+    `- [ ] //${Y} @Sloan overdue task`,
+    `- [ ] //${T} @Sloan today task`,
     `- [x] //${T} done today`,
     `//${Y} past plain line`,
-    '@Slava undated line',
+    '@Sloan undated line',
   ].join('\n');
-  const MEETING_BODY = [`- [ ] //${TM} @Bob prepare`, `- [ ] //${T} @Slava alpha call`].join('\n');
+  const MEETING_BODY = [`- [ ] //${TM} @Bob prepare`, `- [ ] //${T} @Sloan alpha call`].join('\n');
   const FIXTURES: Record<string, Record<string, unknown>> = {
     report: { title: `il-report-${stamp}`, is_todo: 1, todo_due: at(12), body: REPORT_BODY },
     meeting: { title: `il-meeting-${stamp}`, is_todo: 0, body: MEETING_BODY },
@@ -199,15 +199,15 @@ test.describe('Inline tag lines in the list (desktop)', () => {
     await toggleInlineLinesButton(win);
     await expect
       .poll(async () => (await seededGroups(win))['Overdue'], { timeout: PANEL_REFRESH_TIMEOUT, intervals: [1000, 2000, 4000] })
-      .toEqual([['carrier', 'report', ['@Slava overdue task']]]);
+      .toEqual([['carrier', 'report', ['@Sloan overdue task']]]);
     const groups = await seededGroups(win);
     const today = groups['Today'];
-    expect(today.find((row) => row[1] === 'report')).toEqual(['todo', 'report', expect.arrayContaining(['@Slava today task', 'done today'])]);
-    expect(today.find((row) => row[1] === 'meeting')).toEqual(['carrier', 'meeting', ['@Slava alpha call']]);
+    expect(today.find((row) => row[1] === 'report')).toEqual(['todo', 'report', expect.arrayContaining(['@Sloan today task', 'done today'])]);
+    expect(today.find((row) => row[1] === 'meeting')).toEqual(['carrier', 'meeting', ['@Sloan alpha call']]);
     expect(groups['Tomorrow'].find((row) => row[1] === 'meeting')).toEqual(['carrier', 'meeting', ['@Bob prepare']]);
     const allLines = Object.values(groups).flat().flatMap((row) => row[2]);
     expect(allLines).not.toContain('past plain line');
-    expect(allLines).not.toContain('@Slava undated line');
+    expect(allLines).not.toContain('@Sloan undated line');
     // The box is a small square in the theme's blue, not a circle.
     const panel = await agendaPanel(win);
     const box = await panel.locator(`.inline-lines[data-line-note="${ids.report}"] .inline-line-box`).first().evaluate((el) => {
@@ -220,7 +220,7 @@ test.describe('Inline tag lines in the list (desktop)', () => {
     expect(blue).toBeGreaterThan(Math.max(red, green));
     // The completed to-dos hidden: the ticked line goes with them; shown again, it is back.
     await panel.locator('#quickFilters .quick-filter[data-filter="completedTodos"]').click();
-    await expect.poll(async () => (await seededGroups(win))['Today'].find((row) => row[1] === 'report')?.[2], { timeout: 30_000 }).toEqual(['@Slava today task']);
+    await expect.poll(async () => (await seededGroups(win))['Today'].find((row) => row[1] === 'report')?.[2], { timeout: 30_000 }).toEqual(['@Sloan today task']);
     await panel.locator('#quickFilters .quick-filter[data-filter="completedTodos"]').click();
     await expect.poll(async () => ((await seededGroups(win))['Today'].find((row) => row[1] === 'report')?.[2] || []).length, { timeout: 30_000 }).toBe(2);
   });
@@ -233,12 +233,12 @@ test.describe('Inline tag lines in the list (desktop)', () => {
     expect(await panel.locator('.todo.-carrier').count()).toBe(0);
   });
 
-  test('typing @Slava draws the matching lines under their rows and nothing else, with the button released', async () => {
+  test('typing @Sloan draws the matching lines under their rows and nothing else, with the button released', async () => {
     const { win } = joplin;
     const panel = await agendaPanel(win);
     const search = panel.locator('#searchFilter');
     await search.click();
-    await search.fill('@Slava');
+    await search.fill('@Sloan');
     await panel.waitForTimeout(400);
     await search.press('Escape');
     await search.press('Enter');
@@ -248,10 +248,10 @@ test.describe('Inline tag lines in the list (desktop)', () => {
         return Object.values(groups).flat().map((row) => `${row[1]}:${row[2].join('|')}`).sort();
       }, { timeout: PANEL_REFRESH_TIMEOUT, intervals: [1000, 2000, 4000] })
       .toEqual([
-        'meeting:@Slava alpha call',
-        'report:@Slava overdue task',
+        'meeting:@Sloan alpha call',
+        'report:@Sloan overdue task',
         // Sorted as the received list is; the order of the two lines under the to-do is the panel's alphabetical one, whatever the locale says.
-        expect.stringMatching(/^report:(@Slava today task\|@Slava undated line|@Slava undated line\|@Slava today task)$/),
+        expect.stringMatching(/^report:(@Sloan today task\|@Sloan undated line|@Sloan undated line\|@Sloan today task)$/),
       ]);
     expect(await inlineLinesButtonState(win)).toBe('false');
     await search.click();
@@ -269,7 +269,7 @@ test.describe('Inline tag lines in the list (desktop)', () => {
     await box.click();
     await expect
       .poll(async () => (await apiJson('GET', `/notes/${ids.meeting}?fields=body`)).body, { timeout: 30_000 })
-      .toBe(MEETING_BODY.replace(`- [ ] //${T} @Slava alpha`, `- [x] //${T} @Slava alpha`));
+      .toBe(MEETING_BODY.replace(`- [ ] //${T} @Sloan alpha`, `- [x] //${T} @Sloan alpha`));
     await panel.waitForTimeout(3000);
     const line = panel.locator(`.inline-lines[data-line-note="${ids.meeting}"] .inline-line[data-line="1"]`).first();
     await expect(line).toHaveClass(/-done/);
@@ -283,7 +283,7 @@ test.describe('Inline tag lines in the list (desktop)', () => {
     const { win } = joplin;
     const panel = await agendaPanel(win);
     await panel.locator(`.inline-lines[data-line-note="${ids.report}"] .inline-line[data-line="1"] .inline-line-text`).first().click();
-    await expect.poll(async () => (await editorLine(win))?.lineText, { timeout: 30_000 }).toBe(`- [ ] //${T} @Slava today task`);
+    await expect.poll(async () => (await editorLine(win))?.lineText, { timeout: 30_000 }).toBe(`- [ ] //${T} @Sloan today task`);
     expect((await editorLine(win))?.text).toBe(REPORT_BODY);
   });
 
@@ -294,7 +294,7 @@ test.describe('Inline tag lines in the list (desktop)', () => {
     expect(await inlineLinesButtonState(win)).toBe('true');
     await expect
       .poll(async () => (await seededGroups(win))['Today']?.find((row) => row[1] === 'meeting'), { timeout: 30_000 })
-      .toEqual(['carrier', 'meeting', ['@Slava alpha call']]);
+      .toEqual(['carrier', 'meeting', ['@Sloan alpha call']]);
     expect((await seededGroups(win))['Notes']).toBeUndefined();
   });
 
@@ -444,10 +444,10 @@ test.describe('Inline tag lines in the list (desktop)', () => {
   });
 
   // Opt-in (INLINE_SHOTS=<dir>): the panel docked left in Joplin's dark theme, wide enough to read, captured twice for the owner - the button
-  // pressed with the dated lines under Overdue and Today, and `@Slava` typed with the button released. Lines like the owner's own are seeded
+  // pressed with the dated lines under Overdue and Today, and `@Sloan` typed with the button released. Lines like the owner's own are seeded
   // here (not in beforeAll, so the cases above keep their exact lists), so all four chip colours and an open and a ticked box are on screen. Not an
   // assertion of the look; the cases above prove the behaviour.
-  test('captures the panel for the owner: the button pressed, and @Slava typed', async () => {
+  test('captures the panel for the owner: the button pressed, and @Sloan typed', async () => {
     test.skip(!SHOTS_DIR, 'screenshots only with INLINE_SHOTS=<dir>');
     test.setTimeout(240_000);
     const { win } = joplin;
@@ -457,18 +457,18 @@ test.describe('Inline tag lines in the list (desktop)', () => {
     const owners: Record<string, Record<string, unknown>> = {
       supplier: {
         title: 'Supplier contract', is_todo: 1, todo_due: at(10),
-        body: [`- [ ] +AB //${T} @Slava #Project Call the supplier`, `- [x] +AB //${T} @Slava #Project Send the signed copy`, `- [ ] //${Y} @Slava #Legal Check the penalty clause`].join('\n'),
+        body: [`- [ ] +AB //${T} @Sloan #Project Call the supplier`, `- [x] +AB //${T} @Sloan #Project Send the signed copy`, `- [ ] //${Y} @Sloan #Legal Check the penalty clause`].join('\n'),
       },
       weekly: {
         title: 'Weekly meeting', is_todo: 0,
-        body: [`- [ ] //${T} @Anna #Project Agenda for Monday`, `- [ ] +CD //${TM} @Slava Book the room`, `- [x] //${Y} @Slava #Project Minutes sent`].join('\n'),
+        body: [`- [ ] //${T} @Anna #Project Agenda for Monday`, `- [ ] +CD //${TM} @Sloan Book the room`, `- [x] //${Y} @Sloan #Project Minutes sent`].join('\n'),
       },
       // Four lines WITHOUT a box under one note, each long enough to wrap to three rows at his panel's width, a tag in the middle - the owner's
       // "All 4 different inline tag lines as one text, without separation": each must read as its own item.
       research: {
         title: 'Research notes', is_todo: 0,
         body: [
-          `//${T} Compared the three offers line by line and the second one is still the cheapest once delivery is counted @Slava wants the numbers before Friday so the board can decide in one meeting`,
+          `//${T} Compared the three offers line by line and the second one is still the cheapest once delivery is counted @Sloan wants the numbers before Friday so the board can decide in one meeting`,
           `//${T} The warehouse can take the first pallets on Tuesday morning if the truck arrives before nine #Logistics needs the plate number a day ahead and someone has to sign the paper`,
           `//${T} Ask the bank whether the guarantee can be split into two parts +AB said it was possible last year but the rules may have changed since the merger of the two branches`,
           `//${T} Draft the reply to the customer about the late batch and keep it short @Anna will read it first and add the dates for the replacement shipment and the credit note`,
@@ -505,12 +505,12 @@ test.describe('Inline tag lines in the list (desktop)', () => {
     const panel = await agendaPanel(win);
     const search = panel.locator('#searchFilter');
     await search.click();
-    await search.fill('@Slava');
+    await search.fill('@Sloan');
     await panel.waitForTimeout(400);
     await search.press('Escape');
     await search.press('Enter');
     await expect.poll(async () => (await seededGroups(win))['Today']?.some((row) => row[1] === 'shot-supplier'), { timeout: 30_000 }).toBe(true);
-    await capture('inline-tags-at-slava');
+    await capture('inline-tags-at-sloan');
     await search.click();
     await search.press('Control+a');
     await search.press('Delete');

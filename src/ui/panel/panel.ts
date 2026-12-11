@@ -221,7 +221,7 @@ export function getPanelSearchFilter(){
 
 /** searchParts / getPanelSearchRest / getPanelInlineFilter (2.12) **********************************************************************************
  * The committed search split in two (parseQuery in core/inlineTags.js): `rest`, what Joplin reads, and `filter`, the inline-tag terms Cockpit     *
- * answers from its own index (`@Slava`, `+AB`, `#Proj`, `from:`, `to:`, `box:`), or null. The typed text itself stays what it always was - the    *
+ * answers from its own index (`@Sloan`, `+AB`, `#Proj`, `from:`, `to:`, `box:`), or null. The typed text itself stays what it always was - the    *
  * field shows it, "Save view into" saves it as panelSearch, the header baseline and the asterisk compare it - and only what QUERIES or ROUTES     *
  * reads `rest`: the two fetches (through the view state), the triggers (storeServedConsumers in timer.ts), isLocallyEvaluableView, the           *
  * outside-filters peek. So a view whose text is inline terms alone has an empty rest and stays on the note store, as if nothing were typed.        *

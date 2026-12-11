@@ -4,7 +4,7 @@
  * ID, so renaming a notebook never breaks it. The visible comma-separated names field is only an entry/display surface; the hidden id list is the      *
  * single source of truth for every exclusion decision.                                                                                               *
  *                                                                                                                                                    *
- * THE FIELD SHOWS BOTH: "Lab / Joplin (fdfd6c06e6f549df944a4fb442e1f318)". The name is what a person recognises, the id is what Cockpit is             *
+ * THE FIELD SHOWS BOTH: "Work / Projects (5e7a0b3c9d2f4e6a8b1c0d3e5f7a9b2c)". The name is what a person recognises, the id is what Cockpit is             *
  * holding on to - WHOLE, because an id cut down to a prefix reads as a different id - so a field pointed at the wrong one of two same-named            *
  * notebooks says so at a glance. It still PARSES BACK: the user goes on typing plain names, paths or ids, and a " (id)" Cockpit wrote is read          *
  * as the id it names, a SHORT one written by 2.6.1 included (see resolveTypedEntry, and src/core/displayId.js for both halves of the form).            *
@@ -111,8 +111,8 @@ export function canonicalLabel(map, id){
 }
 
 /** displayLabel ***********************************************************************************************************************************
- * WHAT THE USER READS IN THE FIELD: the name (or the Parent / Sub path) followed by the WHOLE id in brackets - "Lab / Joplin                          *
- * (fdfd6c06e6f549df944a4fb442e1f318)". The name is the part a person recognises and the id is what Cockpit is actually holding on to - and            *
+ * WHAT THE USER READS IN THE FIELD: the name (or the Parent / Sub path) followed by the WHOLE id in brackets - "Work / Projects                          *
+ * (5e7a0b3c9d2f4e6a8b1c0d3e5f7a9b2c)". The name is the part a person recognises and the id is what Cockpit is actually holding on to - and            *
  * an id is not a prefix of one - so a field pointed at the wrong one of two same-named notebooks says so at a glance instead of looking                *
  * right. Falls back to the bare name for an id that cannot be shown in a form the parser would take back.                                              *
  *                                                                                                                                                     *

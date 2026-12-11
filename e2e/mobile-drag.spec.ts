@@ -11,19 +11,19 @@ import {
 } from './helpers';
 
 /**
- * Real-app cover for the MOBILE touch drag, which is MENU-FIRST since the first Pixel round: a 500 ms press on a
+ * Real-app cover for the MOBILE touch drag, which is MENU-FIRST since the first device round: a 500 ms press on a
  * to-do row opens its context menu with the finger still down and arms the drag silently behind it; the first
  * travel past TOUCH_DRAG_LIFT_PX (20 px per axis, measured from where the finger was when the MENU OPENED, not
  * from where the press began) then decides, once - UP or DOWN closes the menu, lifts the row and enters the drag
  * proper, SIDEWAYS is left to Android (that stroke is Joplin's own side-menu swipe) and the arming is thrown away.
  * Below that threshold nothing happens at all: the menu stays up, nothing is lifted and no guard is taken, which
- * is the tolerance the third Pixel round asked for and the `LIFT_STEP` below is sized against.
+ * is the tolerance the third device round asked for and the `LIFT_STEP` below is sized against.
  * A release that never moved leaves the menu exactly as the press opened it. From the lift on, moving resolves a
  * target on every move and releasing drops into the gap between two rows or onto a [data-drop] target (a group
  * heading, a calendar day, a week column) - the same two messages, and the same host writes, the desktop drag
  * produces.
  *
- * NO NATIVE HTML5 DRAG MAY START ON MOBILE, and that is the third Pixel round's root cause rather than a detail.
+ * NO NATIVE HTML5 DRAG MAY START ON MOBILE, and that is the third device round's root cause rather than a detail.
  * Android's WebView starts its own drag from a long press on a `draggable` element - it fires dragstart, floats a
  * translucent copy of the row under the finger and CANCELS the touch sequence, so the panel's 500 ms timer never
  * fires and none of the gesture above ever begins. The fix is that a mobile row carries no draggable attribute
@@ -55,7 +55,7 @@ import {
  * rules and the tap-versus-hold timing are exercised rather than assumed. Coordinates are therefore top-level
  * window coordinates: every frame-relative box is translated by the panel iframe's own origin.
  *
- * ANDROID'S OWN `contextmenu` IS SYNTHETIC HERE, and only here. Since the second Pixel round the panel suppresses
+ * ANDROID'S OWN `contextmenu` IS SYNTHETIC HERE, and only here. Since the second device round the panel suppresses
  * `contextmenu` panel-wide on mobile - the rows carry inline oncontextmenu handlers (src/core/formats.ts), and the
  * platform's long press was using them to open the context menu behind this gesture's back. The two cases for that
  * dispatch a `MouseEvent` rather than gesturing, deliberately: what is under test is the EVENT PATH (is it
@@ -63,7 +63,7 @@ import {
  * exercises exactly, while the long press that emits it on a device is Android's own and no harness of ours can
  * make Chromium under Xvfb produce it. The drag halves of those cases are real CDP touch like everything else.
  *
- * WHAT NO SPEC HERE CAN PROVE, and what the Pixel round is for: Android's own gesture arbitration. Chromium under
+ * WHAT NO SPEC HERE CAN PROVE, and what the device round is for: Android's own gesture arbitration. Chromium under
  * Xvfb happily lets a non-passive `touchmove` cancel the pan; whether the Android WebView's compositor hands the
  * gesture over at all - rather than starting a fling and delivering non-cancelable moves, or raising the native
  * text-selection callout over the row - is a property of the device, not of this harness. Nor can it prove the
@@ -1092,7 +1092,7 @@ test.describe('Touch drag to reschedule (mobile-mode panel)', () => {
   });
 
   test('a contextmenu DURING a lifted drag opens nothing, and the release still lands the to-do in the gap', async () => {
-    // The shape the owner actually saw on the Pixel: the hold opened the menu, the vertical move lifted the row,
+    // The shape the owner actually saw on the phone: the hold opened the menu, the vertical move lifted the row,
     // and then Android's own long press fired its `contextmenu` LATE - after `liftTouchDrag` had closed the menu -
     // which re-opened it over the lifted row and swallowed the release that should have reached a gap ("the menu
     // does not close, and the row is not moved"). Both halves are asserted here: the event opens nothing, and the
@@ -1178,7 +1178,7 @@ test.describe('Touch drag to reschedule (mobile-mode panel)', () => {
   });
 
   test('a hold then a SIDEWAYS first move lifts nothing, writes nothing and never takes the guard', async () => {
-    // The other half of the first-move rule, and the reason the whole gesture was redesigned: on the Pixel a
+    // The other half of the first-move rule, and the reason the whole gesture was redesigned: on the phone a
     // sideways stroke from a held row is Joplin's own side-menu swipe. The panel must refuse it completely -
     // no lift, no paint, no message, and above all no refresh guard, since a guard taken here and released on
     // the swipe would have the host repaint the panel out from under the menu the press just opened.

@@ -6,8 +6,8 @@ import { agendaPanel, createNotebook, setCockpitCheckboxes, PANEL_REFRESH_TIMEOU
 /**
  * Real-app cover for the inline-tag terms of the search field (2.12, docs/BRIEF-2.12-inline-tags.md section 6): `@name`, `+name`, `#name`,
  * `from:` / `to:` for the //dates and `box:0` / `box:1`, which Cockpit answers from its own index of the tagged lines instead of sending them to
- * Joplin, and the dropdown that offers them as tag: is offered. Slava's words: "I have my ordinar todos list, when I type "@Slava", for example
- * in search - and all lines with "@Slava" should be shown under notes/todos". Two to-dos and two notes are seeded through Joplin's own data API
+ * Joplin, and the dropdown that offers them as tag: is offered. The owner's words: "I have my ordinar todos list, when I type "@Sloan", for example
+ * in search - and all lines with "@Sloan" should be shown under notes/todos". Two to-dos and two notes are seeded through Joplin's own data API
  * (the clipper server is preset on the throwaway profile, as quick-filters.spec.ts does), because only the data API writes a body in one step.
  *
  * The cases in order: with the switch off, `@Ann` is plain text for Joplin and no list opens; the switch is turned on in Cockpit's settings;

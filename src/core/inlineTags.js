@@ -31,7 +31,7 @@
  *           box    - 0 for `- [ ]`, 1 for `- [x]` / `- [X]`, -1 for a line without a box (bullets -, *, +, 1., 1); any indent; `>` quotes          *
  *                    allowed).                                                                                                                     *
  *   filter  { tags: [{ key, neg }], from, to, box, any }  or null for "no inline term typed"                                                       *
- *           tags   - key: a lowercased tag as typed ('@slava', '#proj'); neg: true for a term typed with a leading '-'. Each (key, neg) once.      *
+ *           tags   - key: a lowercased tag as typed ('@sloan', '#proj'); neg: true for a term typed with a leading '-'. Each (key, neg) once.      *
  *           from, to - 'YYYY-MM-DD' or null; both days inclusive. Repeated, the narrowest wins (the latest from, the earliest to).                 *
  *           box    - 0 or 1 when box:0 / box:1 was typed, -1 when not (the last one typed wins).                                                   *
  *           any    - true when `any:1` was typed beside an owned term: the positive tag terms then mean "at least one of them".                    *

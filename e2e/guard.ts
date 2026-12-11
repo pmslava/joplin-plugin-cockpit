@@ -7,7 +7,7 @@
  *   1. A SIGKILLed / crashed run skips Playwright's per-spec `afterAll` teardown, orphaning the
  *      Joplin process tree, the Xvfb server, /tmp/.X<n>-lock files and throwaway profile dirs.
  *   2. Two runs at once (different repos / worktrees / shells) stack multiple real Joplins on a
- *      16 GB machine and drive it into swap / OOM.
+ *      laptop-sized machine and drive it into swap / OOM.
  *
  * This module adds:
  *   - a machine-wide lock so only ONE E2E run exists at a time, across ALL repos (a run that finds

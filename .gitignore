@@ -8,3 +8,8 @@ e2e/.profiles/
 test-results/
 playwright-report/
 .vscode/
+
+# Internal working notes: kept on disk, not published
+docs/DEVLOG.md
+docs/MOBILE.md
+docs/BRIEF-*.md

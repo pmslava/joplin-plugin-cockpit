@@ -2,6 +2,7 @@ import { test, expect, Page, Frame } from '@playwright/test';
 import * as http from 'http';
 import * as fs from 'fs';
 import * as path from 'path';
+import * as os from 'os';
 import { launchJoplin, closeJoplin, createProfile as createJoplinProfile, JoplinInstance } from './launch';
 import { callPluginCommand, createNotebook, setCockpitCheckboxes, setCockpitTextSetting } from './helpers';
 
@@ -389,10 +390,10 @@ test.describe('Inline tags in notes: the jump settles on a long note, a chip sta
   const API_TOKEN = `cockpit-e2e-itags-long-${stamp}`;
   // Off every other spec's port, and off this file's first block (41243).
   const API_PORT = 41245;
-  const HARPER_JPL = '/home/mrsir/.config/joplin-desktop/plugins/io.github.pmslava.harper.jpl';
+  const HARPER_JPL = path.join(os.homedir(), '.config', 'joplin-desktop', 'plugins', 'io.github.pmslava.harper.jpl');
   const harper = fs.existsSync(HARPER_JPL);
   const ids: Record<string, string> = {};
-  const HARPER_BODY = ['Some text here.', '', '- [ ] +CE #Read @Slava Pro Git', '', 'More text.'].join('\n');
+  const HARPER_BODY = ['Some text here.', '', '- [ ] +CE #Read @Sloan Pro Git', '', 'More text.'].join('\n');
 
   function longNote(): { body: string; target: number; text: string } {
     const words = ['налоги', 'Serbia', 'access', 'договор', 'report', 'Telegram', 'read-only', 'счёт', 'bank', 'notary', 'документы', 'review'];
@@ -565,7 +566,7 @@ test.describe('Inline tags in notes: the jump settles on a long note, a chip sta
       ])
     );
     // Each tag is exactly one chip element, and Harper's marks sit inside chips, never around a piece of one.
-    expect(chips.map((chip) => chip[0])).toEqual(['+CE', '#Read', '@Slava']);
+    expect(chips.map((chip) => chip[0])).toEqual(['+CE', '#Read', '@Sloan']);
     expect(chips.filter((chip) => chip[2])).toEqual([]);
     expect(chips.some((chip) => chip[1])).toBe(true);
   });

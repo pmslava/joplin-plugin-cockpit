@@ -174,7 +174,7 @@ export async function setupSettings(){
 			// (panel.ts's island field, panelWebview.js's traceGesture/refreshGestureTraceFlag and the codes
 			// MOBILE.md §7 lists) is untouched and inert. Hiding the toggle was NOT enough on its own (2.5.1):
 			// a profile that turned the trace on while it was public kept its stored true, and the strip stayed
-			// up on the owner's Pixel with no switch left to turn it off. So the value is no longer what decides
+			// up on the owner's phone with no switch left to turn it off. So the value is no longer what decides
 			// anything - gestureTraceAvailable above is, every reader is gated on it, and startup writes a stored
 			// true back to false. A device round flips that constant in a dev build (and this public flag too, if
 			// the toggle is wanted in Settings); neither flip is ever committed - see docs/MOBILE.md §7. (Written
@@ -513,7 +513,7 @@ export async function setupSettings(){
 /** resetUnavailableGestureTrace *******************************************************************************************************************
  * Switches the hidden gesture trace back off in any profile that still has it stored ON. From 1.9.10 to 2.2.1 the setting was public, so a device	*
  * round could leave a real profile with a stored true; 2.3.0 then hid the toggle, which took away the only way to turn it back off and left the		*
- * owner's Pixel showing the diagnostic strip for good. A build where the trace is unavailable therefore heals the value at startup instead of		*
+ * owner's phone showing the diagnostic strip for good. A build where the trace is unavailable therefore heals the value at startup instead of		*
  * merely ignoring it. The readers are gated on gestureTraceAvailable as well, so a stale true cannot reach the webview even before this write		*
  * lands. In a dev build (gestureTraceAvailable true) this does nothing and the stored value is honoured as it always was.							*
  ***************************************************************************************************************************************************/

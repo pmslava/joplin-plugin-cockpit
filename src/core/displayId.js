@@ -3,7 +3,7 @@
  *                                                                                                                                                    *
  * Both of Cockpit's reference-holding settings ("Excluded notebooks" and "Settings note") name something the user recognises by NAME and Cockpit      *
  * holds by ID, and both used to show only the name - so two notebooks called "Archive", or a settings note whose title someone else also used, looked *
- * identical in a field that was pointed at exactly one of them. They show BOTH: "Lab / Joplin (fdfd6c06e6f549df944a4fb442e1f318)".                    *
+ * identical in a field that was pointed at exactly one of them. They show BOTH: "Work / Projects (5e7a0b3c9d2f4e6a8b1c0d3e5f7a9b2c)".                    *
  *                                                                                                                                                    *
  * THE ID IS SHOWN WHOLE. 2.6.1 showed the first eight characters, and the owner's live round is why that is gone: an id shortened to a prefix READS   *
  * AS A DIFFERENT ID. He compared the note's real id with the one in the field, saw two different strings, and asked which note the setting was        *
@@ -47,7 +47,7 @@
     }
 
     /** splitDisplayID ******************************************************************************************************************************
-     * The two halves of a display form, or NULL when the text is not one: { name, id } for "Lab / Joplin (fdfd6c06)", null for "Lab / Joplin" and for  *
+     * The two halves of a display form, or NULL when the text is not one: { name, id } for "Work / Projects (5e7a0b3c)", null for "Work / Projects" and for  *
      * anything whose brackets do not hold 6-32 hex characters. Says nothing about whether the id EXISTS - that is the caller's question, and it is     *
      * the question that keeps a notebook genuinely titled "Budget (deadbeef)" working, and the question that lets a SHORT id written by 2.6.1 be       *
      * matched as the prefix it is.                                                                                                                     *

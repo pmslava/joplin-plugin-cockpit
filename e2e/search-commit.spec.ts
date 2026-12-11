@@ -497,7 +497,7 @@ test.describe('Search commit on Enter', () => {
   /**
    * Emptying the field returns the panel to "all" on its own - no Enter.
    *
-   * This is the second Pixel report. The input path never committed: `input` is the only event a backspace
+   * This is the second device report. The input path never committed: `input` is the only event a backspace
    * fires, `change` waits for a blur and `search` for the ×, so the panel stayed filtered until the user
    * pressed Enter on an empty field. Non-obvious on desktop; on mobile there is no committing Enter on the
    * soft keyboard AND Android's WebView does not render the ×, so backspace was the only clear path and it
@@ -606,7 +606,7 @@ test.describe('Search commit on Enter', () => {
    * Cockpit builds its searches by concatenating its own terms onto the user's criteria (`type:todo`,
    * `iscompleted:0`, `due:...`). Joplin's any:1 ORs every term in the string, so each of those became an
    * alternative instead of a constraint - and `type:todo` matches every to-do, so the filter collapsed and the
-   * panel listed everything (Slava: "any:1 shows notes with none of the tags"). The fix keeps Cockpit's terms
+   * panel listed everything (the owner: "any:1 shows notes with none of the tags"). The fix keeps Cockpit's terms
    * out of such a query and applies them to the results instead.
    *
    * Two terms, three to-dos: exactly the union of the two must show. Before the fix the third showed too.
@@ -695,7 +695,7 @@ test.describe('Search commit on Enter', () => {
   });
 
   /**
-   * A background re-render must not empty the dropdown's own filter box (Slava: "Sync is a very often thing
+   * A background re-render must not empty the dropdown's own filter box (the owner: "Sync is a very often thing
    * here"). The marks already rode across such a render; the filter text, its caret and where the focus sat
    * did not, so a sync landing mid-selection widened the list back out and yanked the caret to the field.
    *

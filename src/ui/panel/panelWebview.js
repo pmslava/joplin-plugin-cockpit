@@ -654,7 +654,7 @@ function onRowPressed(event, rowID){
     // On a phone this handler is reached ONLY through the browser's compatibility mouse events (a row carries
     // onmousedown and onclick, never a touch handler of its own), and whether those arrive at all after a long
     // press - and therefore what a hold does to the selection - is a platform behaviour this repo cannot settle
-    // from the source. The third Pixel round reported a selection that grows as the user taps around, and the
+    // from the source. The third device round reported a selection that grows as the user taps around, and the
     // strip is the only instrument that can say whether these ever run. Two codes, the count included, so a hold
     // followed by two taps reads as three lines with the size after each.
     if (IS_MOBILE) traceGesture('row-press:' + traceId(rowID) + ' n=' + selectedRowIDs.size)
@@ -881,7 +881,7 @@ function showNoteContextMenu(event, noteID, isTodo){
     // One consequence: a fire landing while a PREVIOUS gesture is still in flight opens no menu at all - this
     // returns, and armTouchDrag ends the old gesture through the single end just after. That is the right way
     // round (a stale gesture's refresh guard is worth more than a menu) and it is not silent: the strip reads
-    // `menu-blocked > drag-cancel:re-arm`. It is also, since the third Pixel round, unreachable for the ordinary
+    // `menu-blocked > drag-cancel:re-arm`. It is also, since the third device round, unreachable for the ordinary
     // case that used to reach it: a gesture whose pointerup was lost used to sit here `active` until the 15s
     // watchdog and swallow every menu in between. The adapter's own pointerdown now ends that gesture on the next
     // press that begins alone (drag-cancel:stale-pointer), before the timer is even set, so what is left here is
@@ -1110,7 +1110,7 @@ function requestAlarm(ids){
 /** Long-press adapter (mobile) *********************************************************************************************************************
  * Touch has no way OF ITS OWN into the context menus that a desktop right click opens, and the platform's own way in is refused: Android's native    *
  * long press DOES fire a real `contextmenu`, which the panel suppresses panel-wide on mobile (the capture listener further down - it was opening     *
- * the menu behind this adapter's back, and that was the second Pixel round's bug). So the adapter synthesises the menus itself, from a Pointer       *
+ * the menu behind this adapter's back, and that was the second device round's bug). So the adapter synthesises the menus itself, from a Pointer       *
  * Events long press: a touch that stays put for 500ms on a to-do row, a note row, a group heading or the sync button fires the same handler the      *
  * desktop right click would, passing a minimal event carrying the press point and pressed element. It is fully gated on IS_MOBILE and on a           *
  * non-mouse pointer, so on desktop (and for a desktop mouse) it is inert and the existing click / dblclick / contextmenu paths are untouched.        *
@@ -1154,7 +1154,7 @@ function onLongPressFire(){
     var ev = synthEvent(longPress.target, longPress.x, longPress.y, longPress.el)
     if (longPress.kind === 'todo'){
         // The menu FIRST, and with the finger still down: this is exactly the gesture that shipped before the
-        // touch drag existed, and the first Pixel round is why it is back (a lift at the 500ms fought Joplin's
+        // touch drag existed, and the first device round is why it is back (a lift at the 500ms fought Joplin's
         // own side-menu swipe and neither won).
         onTodoContextMenu(ev, longPress.id)
         // ...and then, for a press on the row's BODY only, the drag is ARMED silently behind that menu: a move
@@ -1181,7 +1181,7 @@ document.addEventListener('pointerdown', function(event){
     longPress.fired = false
     // ...and any gesture the LAST press left running. A gesture whose pointerup never arrived is still `active`
     // here, and showNoteContextMenu turns every opener away while a gesture is active: that stale flag opens NO
-    // MENU AT ALL on the next hold, for up to the 15s watchdog - the third Pixel round's "the context menu doesn't
+    // MENU AT ALL on the next hold, for up to the 15s watchdog - the third device round's "the context menu doesn't
     // appear at all", by a route that has nothing to do with the lift.
     // THE TEST IS isPrimary, NOT THE POINTER ID, and the reason is a platform claim this file must not make
     // silently: Blink hands every touch point a fresh id and does not reuse the last one, so "the same finger
@@ -1847,7 +1847,7 @@ document.addEventListener('dragend', endPanelDrag, false)
 document.addEventListener('dragleave', onPanelDragLeave, false)
 
 /** No native HTML5 drag on mobile, ever ************************************************************************************************************
- * ANDROID STARTS A NATIVE DRAG FROM A LONG PRESS ON A DRAGGABLE ELEMENT, and the third Pixel round is where this repo found that out. The owner's     *
+ * ANDROID STARTS A NATIVE DRAG FROM A LONG PRESS ON A DRAGGABLE ELEMENT, and the third device round is where this repo found that out. The owner's     *
  * screenshot of a failed drag shows a translucent COPY of the pressed row floating below his finger - the platform's own drag image - and the gesture *
  * strip for that press reads `contextmenu-suppressed:row` and then nothing: no `menu-open`, because the WebView fired dragstart and CANCELLED the     *
  * touch sequence, and a cancelled sequence takes the 500ms long-press timer with it. No menu, no arm, no touch drag. The one drop that still worked   *
@@ -1874,14 +1874,14 @@ document.addEventListener('dragstart', function(event){
  * indicator painters, the edge auto-scroll helper, and both message shapes - so a touch drop and a mouse drop are the same operation, and the host    *
  * cannot tell them apart.                                                                                                                             *
  *                                                                                                                                                     *
- * THE GESTURE IS MENU-FIRST, and the first Pixel round is why. The design that shipped in the first draft LIFTED the row at the 500ms and deferred    *
+ * THE GESTURE IS MENU-FIRST, and the first device round is why. The design that shipped in the first draft LIFTED the row at the 500ms and deferred    *
  * the menu to a release that never travelled; on the device that lift arrived in the middle of Joplin's own side-menu swipe and the drag did not work  *
  * at all. So the hold now does exactly what it did before this feature existed - it opens the to-do's context menu, with the finger still down - and   *
  * the drag is ARMED behind it, invisibly. What the finger does NEXT decides between the two, once, on the first travel past the LIFT THRESHOLD: UP or  *
  * DOWN lifts the row into the drag and closes the menu; SIDEWAYS is not ours, so the arming is thrown away silently and Android's own gesture is left  *
  * to do whatever it does.                                                                                                                              *
  *                                                                                                                                                      *
- * THE TOLERANCE, which is the third Pixel round's whole subject. The travel is measured from the FIRE point - where the finger was when the menu        *
+ * THE TOLERANCE, which is the third device round's whole subject. The travel is measured from the FIRE point - where the finger was when the menu        *
  * opened - and it has to pass TOUCH_DRAG_LIFT_PX (20), not the 10px slop the PRESS survives on. The previous build measured from the press point with  *
  * the press's own slop, so the two gates were the same number from the same origin and an armed gesture was born one pixel from its own lift: the      *
  * smallest drift closed the menu in the frame after it opened and dimmed the row under a finger that had asked for nothing. That one arithmetic        *
@@ -2072,7 +2072,7 @@ function syncRowIndex(){
  * caller paints exactly one of the three outcomes, so the gesture always says what a release would do, and the trace always says why it would do     *
  * nothing.                                                                                                                                            *
  *                                                                                                                                                     *
- * THE GEOMETRY IS AUTHORITATIVE FOR ROWS, and the third Pixel round is why ("moving one note doesn't land between other notes, only on headings").    *
+ * THE GEOMETRY IS AUTHORITATIVE FOR ROWS, and the third device round is why ("moving one note doesn't land between other notes, only on headings").    *
  * document.elementFromPoint is asked exactly two questions and no others: is there a [data-drop] under the finger, and is there an h2 under it. What  *
  * it returns for anything else - the drag banner, the trace strip, a menu, the body, the dragged row itself, a checkbox ring overhanging from the     *
  * next row - is not consulted at all and can VETO nothing: a gap is resolved from the row index by y, and a floating thing over the list has no say   *
@@ -2225,7 +2225,7 @@ function armTouchDrag(){
  *   - the selection is settled EXACTLY as the desktop dragstart settles it, and the payload is read from it.                                          *
  *   - every lifted row dims, and the banner names what is moving.                                                                                     *
  *                                                                                                                                                     *
- * THE SELECTION IS NOT THIS GESTURE'S TO COLLAPSE, and the third Pixel round is why. The previous build cleared selectedRowIDs and put the pressed row *
+ * THE SELECTION IS NOT THIS GESTURE'S TO COLLAPSE, and the third device round is why. The previous build cleared selectedRowIDs and put the pressed row *
  * in it on EVERY lift - and, since the lift fired on very nearly every hold (it was measured from the press point with the press's own slop), a hold   *
  * left a row painted `-selected` that the user had not selected and nothing took back: "long-hold selects one note, then taps on other notes select    *
  * them all too". The rule here is onTodoDragStart's, verbatim: a drag that starts on a row OUTSIDE the selection makes that row the selection, and a   *
@@ -2268,7 +2268,7 @@ function onTouchDragMove(event){
     // THE line the whole gesture rests on, and it is spoken from the ARM onwards rather than from the lift. The list
     // must not pan under a held finger: a pan moves every row out from under the menu the hold just opened, fires the
     // document scroll listener that used to close it, and reads to the user as "the row is moving already" before
-    // anything has been lifted at all - the third Pixel round's F1 and F4, which are the same drift seen twice.
+    // anything has been lifted at all - the third device round's F1 and F4, which are the same drift seen twice.
     // What this does NOT do is take Joplin's side-menu swipe away. That responder lives on the NATIVE side of the
     // WebView; preventDefault() here cancels this document's own default action (the pan) and nothing outside it, so
     // the sideways-first rule below keeps its meaning: a sideways stroke still ends the gesture and still reaches the
@@ -3158,7 +3158,7 @@ function wireSuggestList(list, input){
 }
 
 /** Gesture trace (mobile diagnostic, off by default) **********************************************************************************************
- * Two device rounds have been spent guessing at why a long press on a suggestion row behaves differently on the Pixel than everything here predicts.  *
+ * Two device rounds have been spent guessing at why a long press on a suggestion row behaves differently on the phone than everything here predicts.  *
  * This records the gesture-relevant events as they happen and shows them, newest last, so the next device session can report what actually fired      *
  * instead of what it looked like.                                                                                                                      *
  *                                                                                                                                                      *
@@ -3328,7 +3328,7 @@ document.addEventListener('click', function(event){
 //     oncontextmenu="onTodoContextMenu(event, id)", every note row an onNoteContextMenu (src/core/formats.ts, the
 //     list rows and the week cards) and every group heading an onHeadingContextMenu (src/core/html.ts) - four
 //     inline handlers in all, so Android's long press reached showNoteContextMenu without the adapter
-//     ever knowing. That is the second Pixel round's bug. Its TIMING is the device's, not ours - the "Touch & hold
+//     ever knowing. That is the second device round's bug. Its TIMING is the device's, not ours - the "Touch & hold
 //     delay" accessibility setting plus Chrome's own ~500ms - so the native event can land BEFORE the adapter's
 //     fire (a second menu over the first) or AFTER the lift has closed the menu (a menu re-opening over a lifted
 //     row, which then swallows the release that should have reached a gap: "the menu doesn't close, and the row is

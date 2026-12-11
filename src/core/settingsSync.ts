@@ -15,7 +15,7 @@
  * was closed arrives) and idempotent.                                                                                                               *
  *                                                                                                                                                  *
  * THE REFERENCE IS A PAIR, exactly as the excluded notebooks are: the visible "Settings note" field is what the user types and what they read back    *
- * ("Joplin Cockpit Plugin Settings (310b413d415e40a0a80a883c65bda866)"), and the hidden settingsNoteResolvedId holds the same full                     *
+ * ("Joplin Cockpit Plugin Settings (8f3c2a1e7b6d4c5a9e0f1b2c3d4e5f60)"), and the hidden settingsNoteResolvedId holds the same full                     *
  * 32-character id, which is what every operation here uses. The field carries the id WHOLE - a prefix of an id reads as a different id - but the       *
  * bracketed half is never looked a note up by: it is checked against the stored id, which is why the stored id exists. A field written by 2.6.1        *
  * holds only the first eight characters and is checked the same way, as the prefix it is. See resolveSettingsNoteReference.                            *

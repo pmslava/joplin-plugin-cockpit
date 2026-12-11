@@ -1105,12 +1105,12 @@ async function main() {
 
     // ------------------------------------------------------- the field shows the NAME and the WHOLE ID (2.6.1, 2.6.2)
     // The owner's refinement: both of Cockpit's reference-holding settings must show what they point at, not just
-    // what it is called. "Excluded notebooks" therefore reads "Lab / Joplin (fdfd6c06...)" - the canonical label it
+    // what it is called. "Excluded notebooks" therefore reads "Work / Projects (5e7a0b3c...)" - the canonical label it
     // always built, plus the id - and still PARSES BACK, so the field stays a field the user types into. 2.6.1 showed
     // the first eight characters of the id and the owner's live round reversed that: a prefix of an id reads as a
     // DIFFERENT id, so the whole thing is shown. The pure half (what counts as an id, and how a bracketed one is read
     // back) is src/core/displayId.js, which the harness requires directly, three checks below.
-    const idLab = 'fdfd6c06' + '0'.repeat(24)
+    const idLab = '5e7a0b3c' + '0'.repeat(24)
     const idJoplin = 'a1b2c3d4' + '0'.repeat(24)
     const idArchive = 'b0b0b0b0' + '0'.repeat(24)
     // Two ids sharing their first EIGHT characters and differing at the ninth: 2.6.1 showed eight and had to lengthen
@@ -1510,7 +1510,7 @@ async function main() {
     })
 
     await test('display id: a display form is split back only when the brackets hold 6-32 hex characters', () => {
-        assert.deepStrictEqual(DisplayID.splitDisplayID('Lab / Joplin (fdfd6c06)'), { name: 'Lab / Joplin', id: 'fdfd6c06' })
+        assert.deepStrictEqual(DisplayID.splitDisplayID('Work / Projects (5e7a0b3c)'), { name: 'Work / Projects', id: '5e7a0b3c' })
         assert.deepStrictEqual(DisplayID.splitDisplayID('  Archive (A1B2C3D4)  '), { name: 'Archive', id: 'a1b2c3d4' }, 'trimmed and lower-cased')
         assert.deepStrictEqual(DisplayID.splitDisplayID('Budget (deadbeef) (c0ffee11)'), { name: 'Budget (deadbeef)', id: 'c0ffee11' },
             'the LAST bracketed group is the id, so a name with brackets of its own survives')
@@ -3732,7 +3732,7 @@ async function main() {
     // this harness renders but never executes, so its load-bearing shapes are pinned as SOURCE: the guard
     // discipline (a leaked dialogGuard freezes mobile refreshes for the life of the webview), the non-passive
     // touchmove (the one thing that stops Android panning the list, and only once the row is up), the zones the arm
-    // path must refuse, the menu-first order the first Pixel round forced, and the desktop paths that must stay
+    // path must refuse, the menu-first order the first device round forced, and the desktop paths that must stay
     // exactly where they were.
     const TouchDrag = require('../src/ui/panel/touchDrag.js')
 
@@ -3889,7 +3889,7 @@ async function main() {
     })
 
     await test('webview touch drag: the hold opens the MENU first and only arms the drag behind it', () => {
-        // The first Pixel round killed the lift-at-500ms design: the lift landed in the middle of Joplin's own
+        // The first device round killed the lift-at-500ms design: the lift landed in the middle of Joplin's own
         // side-menu swipe and neither gesture won. The hold is back to being exactly what it was before this
         // feature existed - it opens the to-do's context menu, with the finger still down - and the drag is armed
         // silently behind that menu, for the next move to decide.
@@ -4148,7 +4148,7 @@ async function main() {
         // `touchDrag.lifted` so a sideways stroke would reach Android whole; the price was that the list panned
         // under a HELD finger, which drags every row out from under the menu the fire just opened, fires the
         // document scroll listener that used to close it, and reads as the row already moving - two of the third
-        // Pixel round's four reports. The sideways rule survives because Joplin's side-menu responder is native:
+        // device round's four reports. The sideways rule survives because Joplin's side-menu responder is native:
         // this document's preventDefault cancels this document's default (the pan) and nothing beyond it.
         assert.strictEqual((move.match(/event\.preventDefault\(\)/g) || []).length, 1,
             'there must be exactly ONE preventDefault: an armed gesture prevents the pan just as a lifted one does')
@@ -4435,7 +4435,7 @@ async function main() {
         assert.ok(/var TOUCH_DRAG_WATCHDOG_MS = \d+/.test(webviewSource), 'the watchdog must be a named, tunable constant')
         // THE RELATION, not just the two numbers. The press survives 10px from the press point; if the lift used
         // that same number from that same origin the arm would be born at the edge of its own threshold, which is
-        // the arithmetic behind two of the third Pixel round's four reports. BIGGER is the property that is pinned;
+        // the arithmetic behind two of the third device round's four reports. BIGGER is the property that is pinned;
         // the 20 itself is a taste, and a modest one because Android's own drag - the round's real cause - is gone.
         const slop = Number(/var TOUCH_DRAG_SLOP = (\d+)/.exec(webviewSource)[1])
         const liftPx = Number(/var TOUCH_DRAG_LIFT_PX = (\d+)/.exec(webviewSource)[1])
@@ -4468,7 +4468,7 @@ async function main() {
         }
         // The two codes that can settle what a phone actually delivers here. Whether the compatibility mouse
         // events arrive at all after a long press is a platform behaviour this repo cannot read off its own
-        // source, and the third Pixel round reported a selection that grows as the user taps around - so the
+        // source, and the third device round reported a selection that grows as the user taps around - so the
         // strip has to be able to say whether these handlers ever ran, and what the size was after each.
         assert.ok(handlerBody('onRowPressed').includes("if (IS_MOBILE) traceGesture('row-press:' + traceId(rowID) + ' n=' + selectedRowIDs.size)"),
             'a mobile press must say so on the strip, with the resulting selection size')
@@ -4494,7 +4494,7 @@ async function main() {
         // the fix; these are its two belts, and both exist because the failure they prevent is silent. Android
         // starting its own HTML5 drag from a long press cancels the touch sequence, so the panel's 500ms timer
         // never fires and the user sees no menu at all - with nothing on the gesture strip to say why, which is
-        // exactly how the third Pixel round's strip read.
+        // exactly how the third device round's strip read.
         assert.ok(/document\.addEventListener\('dragstart', function\(event\)\{\s*if \(!IS_MOBILE\) return\s*traceGesture\('native-dragstart'\)\s*event\.preventDefault\(\)\s*\}, true\)/.test(webviewSource),
             'a capturing document dragstart listener must cancel every drag on mobile, and name it on the strip')
         // Capture, and at the document: it has to run before any inline ondragstart a row might still carry, and
@@ -4526,7 +4526,7 @@ async function main() {
         // ...and the drag speaks in codes that name what happened, only when the answer CHANGES.
         for (const code of ['menu-open', "'drag-lift n='", 'drag-uncancelable', "'drag-target:'", "'drag-autoscroll:'", "'drag-drop:between '",
                             "'drag-drop:date '", "'drag-cancel:'", 'drag-released', 'drag-sideways-ignored',
-                            // The second Pixel round's three: a contextmenu the panel refused (with the zone it
+                            // The second device round's three: a contextmenu the panel refused (with the zone it
                             // landed in), a menu opener the live gesture turned away, and the drop path saying
                             // WHAT it wrote rather than only that it wrote something.
                             "'contextmenu-suppressed:'", "'menu-blocked'", "'drag-drop:posted'", "'drag-release:no-target'",
@@ -4683,13 +4683,13 @@ async function main() {
 
     // Version lockstep: the four version fields (package.json, src/manifest.json, and BOTH package-lock fields)
     // drifted once when the lockfile was left stale. This cheap read-and-compare keeps all four pinned together.
-    await test('version: package.json, manifest, and both package-lock fields are all 2.12.0', () => {
+    await test('version: package.json, manifest, and both package-lock fields are all 2.12.1', () => {
         const root = path.join(__dirname, '..')
         const readJSON = (...rel) => JSON.parse(fs.readFileSync(path.join(root, ...rel), 'utf8'))
         const pkg = readJSON('package.json')
         const manifest = readJSON('src', 'manifest.json')
         const lock = readJSON('package-lock.json')
-        const expected = '2.12.0'
+        const expected = '2.12.1'
         assert.strictEqual(pkg.version, expected, 'package.json version')
         assert.strictEqual(manifest.version, expected, 'src/manifest.json version')
         assert.strictEqual(lock.version, expected, 'package-lock.json top-level version')
@@ -6252,7 +6252,7 @@ async function main() {
             'the suppression must not reach the menu items')
         // The pre-existing in-panel dismissals are untouched.
         // The scroll dismissal stays, with ONE exemption: a hold that has armed the touch drag owns its menu, and
-        // a pan arriving under it must not close it (the third Pixel round's "the context menu doesn't appear at
+        // a pan arriving under it must not close it (the third device round's "the context menu doesn't appear at
         // all"). Desktop never has an armed gesture, so the dismissal there is exactly what it was.
         assert.ok(/document\.addEventListener\('scroll', function\(\)\{\s*if \(touchDrag && touchDrag\.active && !touchDrag\.lifted\) return\s*hideNoteContextMenu\(\)\s*\}, true\)/.test(webviewSource),
             'the scroll dismissal must stay, standing aside only for an ARMED (never a lifted, never a desktop) gesture')
@@ -6353,7 +6353,7 @@ async function main() {
 
     await test('escape collapse: one or no selected rows are left exactly as they are', () => {
         const order = [id32('r1'), id32('r2')]
-        // Slava asked for collapse-to-one, not deselect-all: a single selection must survive Escape untouched.
+        // The owner asked for collapse-to-one, not deselect-all: a single selection must survive Escape untouched.
         assert.deepStrictEqual(EditorNote.collapseSelection([order[1]], order[0], order), [order[1]], 'a single selection is a no-op')
         assert.deepStrictEqual(EditorNote.collapseSelection([], order[0], order), [], 'an empty selection is a no-op')
     })
@@ -6750,7 +6750,7 @@ async function main() {
     // carries its own filter box and an apply button, and rows can be MARKED (Ctrl+click on desktop, a long press
     // then taps on touch) so several tokens are inserted at once.
     //
-    // The part that can actually go wrong is the TEXT, and it is the part Slava drew a hard line under: this is a
+    // The part that can actually go wrong is the TEXT, and it is the part Sloan drew a hard line under: this is a
     // pure text helper that must never delete or rewrite what the user has already typed. That decision lives in a
     // pure, DOM-free module (searchTokens.js) exactly so it can be EXERCISED here rather than pattern-matched in
     // the webview source. The webview halves (wiring, marks, focus region, Escape chain) are pinned by shape, as
@@ -6901,7 +6901,7 @@ async function main() {
     })
 
     // ============================================================ inline tags (2.12): the search terms, the routing, the narrowing, the dropdown
-    // The owner: "I have my ordinar todos list, when I type "@Slava", for example in search - and all lines with "@Slava" should be shown under
+    // The owner: "I have my ordinar todos list, when I type "@Sloan", for example in search - and all lines with "@Sloan" should be shown under
     // notes/todos", with "from:" and "to:" for the //dates, "box:0" and "box:1", and "@, +, # filters in Cockpit search with window like for "tag:"".
     // The typed text stays what it is (the field, panelSearch, the header's asterisk); parseQuery in core/inlineTags.js splits off the inline terms,
     // which Cockpit answers from its index, and only the rest reaches Joplin (searchParts in panel.ts). Driven through the real bundle with the index
@@ -6916,13 +6916,13 @@ async function main() {
     }, extra || {})
     // Three items with tagged lines, a plain note, and a to-do whose body the index is never given (a note it has not read yet).
     const isItems = () => [
-        isItem(1, 'Call Slava', 1, '- [ ] @Slava +AB //2026-12-02 call him\n- [x] @Slava sent the notes'),
+        isItem(1, 'Call Sloan', 1, '- [ ] @Sloan +AB //2026-12-02 call him\n- [x] @Sloan sent the notes'),
         isItem(2, 'Errands', 1, '- [ ] +AB buy milk //2026-11-20'),
-        isItem(3, 'Meeting notes', 0, '@Slava #Proj/sub agenda\n- [ ] #Proj open item'),
+        isItem(3, 'Meeting notes', 0, '@Sloan #Proj/sub agenda\n- [ ] #Proj open item'),
         isItem(4, 'Plain note', 0, 'nothing tagged here'),
-        isItem(5, 'Unread', 1, '- [ ] @Slava not read yet'),
+        isItem(5, 'Unread', 1, '- [ ] @Sloan not read yet'),
     ]
-    const IS_ALL = ['Call Slava', 'Errands', 'Meeting notes', 'Plain note', 'Unread']
+    const IS_ALL = ['Call Sloan', 'Errands', 'Meeting notes', 'Plain note', 'Unread']
     const isStrip = ({ body, ...rest }) => rest
     const isProfiles = JSON.stringify({ nextID: 2, profiles: [{ ...baseProfile, id: 1, name: 'Lab', sortOrder: 0, noteID: '', showNotes: true }] })
     let isSeq = 0
@@ -6994,18 +6994,18 @@ async function main() {
         isFill(state)
         await isBuild(state)
         const table = [
-            ['@slava', ['Call Slava', 'Meeting notes']],
-            ['@Slava', ['Call Slava', 'Meeting notes']],
-            ['+AB', ['Call Slava', 'Errands']],
+            ['@sloan', ['Call Sloan', 'Meeting notes']],
+            ['@Sloan', ['Call Sloan', 'Meeting notes']],
+            ['+AB', ['Call Sloan', 'Errands']],
             ['#proj', ['Meeting notes']],
-            ['@slava +ab', ['Call Slava']],
-            ['@slava +ab any:1', ['Call Slava', 'Errands', 'Meeting notes']],
-            ['-@slava', ['Errands', 'Meeting notes']],
-            ['from:2026-11-25', ['Call Slava']],
+            ['@sloan +ab', ['Call Sloan']],
+            ['@sloan +ab any:1', ['Call Sloan', 'Errands', 'Meeting notes']],
+            ['-@sloan', ['Errands', 'Meeting notes']],
+            ['from:2026-11-25', ['Call Sloan']],
             ['to:20261125', ['Errands']],
-            ['from:2026-11-01 to:2026-12-31', ['Call Slava', 'Errands']],
-            ['box:0', ['Call Slava', 'Errands', 'Meeting notes']],
-            ['box:1', ['Call Slava']],
+            ['from:2026-11-01 to:2026-12-31', ['Call Sloan', 'Errands']],
+            ['box:0', ['Call Sloan', 'Errands', 'Meeting notes']],
+            ['box:1', ['Call Sloan']],
             ['@nobody', []],
         ]
         for (const [typed, expected] of table){
@@ -7026,7 +7026,7 @@ async function main() {
         isFill(state)
         await isBuild(state)
         let mark = state.gets.length
-        await state.panelMessageHandler(['searchFilterChanged', '@slava milk'])
+        await state.panelMessageHandler(['searchFilterChanged', '@sloan milk'])
         const queries = isSearches(state, mark)
         assert.ok(queries.some(q => q.includes('type:todo')) && queries.some(q => q.includes('type:note')), 'the to-dos and the notes are searched')
         for (const q of queries){
@@ -7034,13 +7034,13 @@ async function main() {
             assert.ok(/(^|\s)milk(\s|$)/.test(q), `the rest does: ${q}`)
         }
         assert.strictEqual(await state.triggers.allConsumersStoreServed(), false, 'a word for Joplin puts the triggers on the search path, as any word always has')
-        assert.deepStrictEqual(isShown(state), ['Call Slava', 'Meeting notes'], 'the search answered all five; the narrowing kept the two with an @slava line')
+        assert.deepStrictEqual(isShown(state), ['Call Sloan', 'Meeting notes'], 'the search answered all five; the narrowing kept the two with an @sloan line')
         mark = state.gets.length
-        await state.panelMessageHandler(['searchFilterChanged', '@slava +ab any:1 milk'])
+        await state.panelMessageHandler(['searchFilterChanged', '@sloan +ab any:1 milk'])
         const anyQueries = isSearches(state, mark)
         assert.ok(anyQueries.length >= 2, 'both lists searched')
         for (const q of anyQueries) assert.strictEqual(q.trim(), 'any:1 milk', 'under any:1 the query is the rest alone, verbatim, any:1 kept for Joplin')
-        assert.deepStrictEqual(isShown(state), ['Call Slava', 'Errands', 'Meeting notes'], 'and any:1 makes the inline terms an OR as well')
+        assert.deepStrictEqual(isShown(state), ['Call Sloan', 'Errands', 'Meeting notes'], 'and any:1 makes the inline terms an OR as well')
         for (const [typed, sent] of [['any:1', 'any:1'], ['from:soon #123 to:', 'from:soon #123 to:']]){
             mark = state.gets.length
             await state.panelMessageHandler(['searchFilterChanged', typed])
@@ -7050,16 +7050,16 @@ async function main() {
         }
     })
 
-    await test('inline tag search: switched off, @slava is plain text for Joplin, and the island, the placeholder and the markup are 2.11.1\'s', async () => {
+    await test('inline tag search: switched off, @sloan is plain text for Joplin, and the island, the placeholder and the markup are 2.11.1\'s', async () => {
         const off = await isRun(null, { inlineTags: false })
         isFill(off)
         assert.deepStrictEqual(global.CockpitInlineTagIndex.inlineIndex().idsWithLines(), [], 'precondition: off keeps nothing')
         await isBuild(off)
         const quietOff = isHtml(off)
         const mark = off.gets.length
-        await off.panelMessageHandler(['searchFilterChanged', '@slava'])
+        await off.panelMessageHandler(['searchFilterChanged', '@sloan'])
         const queries = isSearches(off, mark)
-        assert.ok(queries.length >= 2 && queries.every(q => /(^|\s)@slava(\s|$)/.test(q)), 'the text goes to Joplin as typed')
+        assert.ok(queries.length >= 2 && queries.every(q => /(^|\s)@sloan(\s|$)/.test(q)), 'the text goes to Joplin as typed')
         assert.strictEqual(await off.triggers.allConsumersStoreServed(), false, 'and puts the triggers on the search path, as any word does')
         assert.deepStrictEqual(isShown(off), IS_ALL, 'nothing narrowed: what the search answered is drawn')
         assert.deepStrictEqual(Object.keys(isIsland(off)), ['gestureTrace', 'tags', 'notebooks', 'notebookFilter'], 'the island holds what it held')
@@ -7112,9 +7112,9 @@ async function main() {
             const state = await isRunPending(null, isItems().slice(0, 4))
             isFill(state)
             await isBuild(state)
-            await state.panelMessageHandler(['searchFilterChanged', '@slava'])
+            await state.panelMessageHandler(['searchFilterChanged', '@sloan'])
             assert.ok(isHtml(state).includes('<p class="notes-more-message" id="inlineTagScan">Reading inline tags in 1,234 notes…</p>'), 'the line, counted')
-            assert.deepStrictEqual(isShown(state), ['Call Slava', 'Meeting notes'], 'above what is known so far')
+            assert.deepStrictEqual(isShown(state), ['Call Sloan', 'Meeting notes'], 'above what is known so far')
             await state.panelMessageHandler(['searchFilterChanged', 'milk'])
             assert.ok(!isHtml(state).includes('inlineTagScan'), 'no inline filter: no line, whatever the index is doing')
             let mark = state.gets.length
@@ -7139,12 +7139,12 @@ async function main() {
         const state = await isRun({ eventsUnavailable: true })
         isFill(state)
         const noteReads = (mark, id) => state.gets.slice(mark).filter(g => g.path[0] === 'notes' && g.path[1] === id && g.query && (g.query.fields || []).includes('deleted_time')).length
-        await state.panelMessageHandler(['searchFilterChanged', '@slava milk'])
+        await state.panelMessageHandler(['searchFilterChanged', '@sloan milk'])
         let mark = state.gets.length
         await state.noteChangeHandler({ id: isId(1) })
         assert.strictEqual(noteReads(mark, isId(1)), 0, 'a word for Joplin: the search decides, the note is not read')
-        await state.panelMessageHandler(['searchFilterChanged', '@slava'])
-        assert.deepStrictEqual(isShown(state), ['Call Slava', 'Meeting notes'], 'precondition: narrowed off the search path too')
+        await state.panelMessageHandler(['searchFilterChanged', '@sloan'])
+        assert.deepStrictEqual(isShown(state), ['Call Sloan', 'Meeting notes'], 'precondition: narrowed off the search path too')
         mark = state.gets.length
         await state.noteChangeHandler({ id: isId(5) })
         assert.strictEqual(noteReads(mark, isId(5)), 1, 'inline terms alone: judged here, so the note is read')
@@ -7153,7 +7153,7 @@ async function main() {
         await state.noteChangeHandler({ id: isId(2) })
         assert.strictEqual(state.triggers.optimisticHeld().itemOverlay, true, 'a note read at this very version, without a matching line, is judged out at once')
         // A create: the index cannot have read it, so noteMatchesView answers false and nothing is inserted from the POST's answer.
-        for (const [typed, inserted] of [['@slava', false], ['', true]]){
+        for (const [typed, inserted] of [['@sloan', false], ['', true]]){
             const mobile = await isRun({ require: mobileRequire, versionInfo: { version: '3.7.0', platform: 'mobile' }, eventsUnavailable: true })
             isFill(mobile)
             await mobile.panelMessageHandler(['notebookFilterChanged', isFolder])
@@ -7169,22 +7169,22 @@ async function main() {
         assert.deepStrictEqual(at('milk @Sl'), { kind: '@', sign: '', partial: 'Sl', hasQuote: false, start: 5, end: 8 }, 'a word starting with @')
         assert.deepStrictEqual(at('-+a'), { kind: '+', sign: '-', partial: 'a', hasQuote: false, start: 0, end: 3 }, 'negated: the span starts at the -')
         assert.deepStrictEqual(at('#'), { kind: '#', sign: '', partial: '', hasQuote: false, start: 0, end: 1 }, 'the bare prefix opens the list')
-        assert.deepStrictEqual(at('@Slava rest', 3), { kind: '@', sign: '', partial: 'Sl', hasQuote: false, start: 0, end: 6 }, 'the caret mid-word: the whole word is the span')
+        assert.deepStrictEqual(at('@Sloan rest', 3), { kind: '@', sign: '', partial: 'Sl', hasQuote: false, start: 0, end: 6 }, 'the caret mid-word: the whole word is the span')
         assert.deepStrictEqual(at('x from:to'), { kind: 'from', sign: '', partial: 'to', hasQuote: false, start: 2, end: 9 })
         assert.deepStrictEqual([at('to:').kind, at('box:').kind], ['to', 'box'])
         for (const text of ['mail@home', 'milk', 'tag:x', '//2026', '@sl ', 'From:x', 'abox:1']) assert.strictEqual(at(text), null, `"${text}" opens nothing`)
         assert.deepStrictEqual(['@', '+', '#', '//', 'tag', 'from'].map(SearchTokens.isBarePrefix), [true, true, true, true, false, false])
-        assert.deepStrictEqual([SearchTokens.renderToken('@', 'Slava'), SearchTokens.renderToken('#', 'Proj/sub'), SearchTokens.renderToken('+', 'A"B')],
-            ['@Slava', '#Proj/sub', '+AB'], 'prefix and name: no colon, no quotes')
+        assert.deepStrictEqual([SearchTokens.renderToken('@', 'Sloan'), SearchTokens.renderToken('#', 'Proj/sub'), SearchTokens.renderToken('+', 'A"B')],
+            ['@Sloan', '#Proj/sub', '+AB'], 'prefix and name: no colon, no quotes')
         assert.strictEqual(SearchTokens.renderToken('tag', 'x'), 'tag:x', 'a field is written as it always was')
         const apply = (query, values, caret) => SearchTokens.buildTokenInsertion(query, at(query, caret), values).value
-        assert.strictEqual(apply('any:1 milk -tag:done @Sl', ['Slava', 'Ann']), 'any:1 milk -tag:done @Slava @Ann ', 'the head comes back untouched')
-        assert.strictEqual(apply('@Sl  and "more text"', ['Slava'], 3), '@Slava   and "more text"', 'and the tail, double space and all')
-        assert.strictEqual(apply('@slava @Sl', ['Slava', 'Ann']), '@slava @Ann ', 'a name already typed is skipped, in any casing')
-        assert.strictEqual(apply('@slava -@Sl', ['Slava']), '@slava -@Slava ', 'negated: inserted as -@name, which a positive term does not suppress')
-        assert.strictEqual(apply('-@slava -@S', ['Slava']), '-@slava ', 'while the same negation is skipped')
-        assert.strictEqual(apply('-@slava @S', ['Slava']), '-@slava @Slava ', 'nor does a negation suppress the positive')
-        assert.strictEqual(apply('tag:slava @S', ['slava']), 'tag:slava @slava ', 'tag:slava is another term')
+        assert.strictEqual(apply('any:1 milk -tag:done @Sl', ['Sloan', 'Ann']), 'any:1 milk -tag:done @Sloan @Ann ', 'the head comes back untouched')
+        assert.strictEqual(apply('@Sl  and "more text"', ['Sloan'], 3), '@Sloan   and "more text"', 'and the tail, double space and all')
+        assert.strictEqual(apply('@sloan @Sl', ['Sloan', 'Ann']), '@sloan @Ann ', 'a name already typed is skipped, in any casing')
+        assert.strictEqual(apply('@sloan -@Sl', ['Sloan']), '@sloan -@Sloan ', 'negated: inserted as -@name, which a positive term does not suppress')
+        assert.strictEqual(apply('-@sloan -@S', ['Sloan']), '-@sloan ', 'while the same negation is skipped')
+        assert.strictEqual(apply('-@sloan @S', ['Sloan']), '-@sloan @Sloan ', 'nor does a negation suppress the positive')
+        assert.strictEqual(apply('tag:sloan @S', ['sloan']), 'tag:sloan @sloan ', 'tag:sloan is another term')
         assert.strictEqual(apply('box:', ['0']), 'box:0 ', 'box: takes its value after the colon')
         assert.strictEqual(apply('from:to', ['today']), 'from:today ')
         assert.deepStrictEqual(SearchTokens.inlineChoices('box', '').map(choice => choice.insert), ['0', '1'], 'box: offers the two states')
@@ -7439,7 +7439,7 @@ async function main() {
     })
 
     await test('search dropdown: the re-render also carries the embedded FILTER text, its caret and the focus', () => {
-        // Slava: "Sync is a very often thing here". A sync-triggered reconcile used to re-open the list with the
+        // The owner: "Sync is a very often thing here". A sync-triggered reconcile used to re-open the list with the
         // marks intact but the filter box emptied - so the list snapped back to full width and the caret jumped
         // out to the search field, mid-selection.
         //
@@ -7502,7 +7502,7 @@ async function main() {
     })
 
     await test('mobile long press: the row gestures mirror the PROVEN to-do-row adapter (1.9.9 device fix)', () => {
-        // Slava's Pixel: a short tap picked correctly, but a HOLD closed the whole list and left only the typed
+        // On the owner's phone: a short tap picked correctly, but a HOLD closed the whole list and left only the typed
         // fragment. The JS press tracker was already a copy of the to-do adapter; what it did NOT copy was that
         // adapter's CSS. Android's native long press therefore won on these rows - it started a text selection
         // and raised the system callout, which takes the pointer (pointercancel abandons the 500ms hold) and
@@ -7555,7 +7555,7 @@ async function main() {
         assert.ok(down.includes("closest('#searchSuggestions .dropdown-item')"),
             'and must only arm on a row of the OPEN suggestion list')
 
-        // (c) contextmenu on mobile is suppressed PANEL-WIDE since the second Pixel round (the rows' own inline
+        // (c) contextmenu on mobile is suppressed PANEL-WIDE since the second device round (the rows' own inline
         // handlers were opening the context menu behind the touch drag's back - see the touch-drag block's
         // "Android's long-press contextmenu never reaches a row" pin), so this list is covered a fortiori and
         // what is left to check here is that it still IS covered and that desktop still is not.
@@ -7661,7 +7661,7 @@ async function main() {
             assert.ok(webviewSource.includes("reason: '" + reason + "'"), `the ${reason} teardown must be named`)
         }
         // 2.5.1: HIDING THE TOGGLE WAS NOT THE SAME AS TURNING IT OFF. Joplin keeps a setting's stored value when
-        // the registration goes public: false, so the owner's Pixel - where the trace was switched on for the 2.3.0
+        // the registration goes public: false, so the owner's phone - where the trace was switched on for the 2.3.0
         // rounds while the toggle was still public (1.9.10 through 2.2.1) - kept reading back true and kept the
         // sticky strip at the bottom of the panel, with no switch left anywhere to turn it off. What decides now is
         // the BUILD, not the value: one exported constant, false in everything that ships.
@@ -7779,7 +7779,7 @@ async function main() {
     // The bug: Cockpit builds its searches by concatenating its own terms onto the user's criteria
     // (`type:todo`, `iscompleted:0`, `due:...`, the excluded-notebook clauses). Joplin's `any:1` ORs EVERY term
     // in the string, so each of those became an alternative rather than a constraint - and `type:todo` matches
-    // every to-do, so the filter collapsed and the panel listed everything (Slava: "any:1 shows notes with none
+    // every to-do, so the filter collapsed and the panel listed everything (the owner: "any:1 shows notes with none
     // of the tags"). Proven by logging the query that was sent; fixed by keeping Cockpit's terms out of such a
     // query and applying them to the results instead.
     const anyFolder = 'n'.repeat(32)
@@ -7886,7 +7886,7 @@ async function main() {
             'the excluded-notebook filter must still run on the any:1 path')
     })
 
-    // ---- emptying the field returns the panel to "all" (the second Pixel report, 1.9.9) -------------------
+    // ---- emptying the field returns the panel to "all" (the second device report, 1.9.9) -------------------
     // Diagnosed empirically before fixing: the HOST was never at fault - an empty committed query already
     // restores the unfiltered view on both platforms. The two broken layers were (1) the webview never
     // committed at all when the field was emptied by input (backspace/cut: `input` is the only event they
@@ -7930,7 +7930,7 @@ async function main() {
     })
 
     await test('committed search (host): EVERY explicit commit renders, even with the field focused', async () => {
-        // The Pixel report: committing a tag:/notebook:/title: search left the list unfiltered. The pick, the
+        // The device report: committing a tag:/notebook:/title: search left the list unfiltered. The pick, the
         // apply button and Enter all deliberately keep the field focused (so the soft keyboard stays up), and
         // the mobile hold swallowed the render - the commit landed host-side and nothing painted. The hold is
         // there to stop a setHtml wiping the field while the user is TYPING, not to hide results they asked
@@ -9182,9 +9182,9 @@ async function main() {
     const itagLines = [
         '# Plan',
         '- [ ] +AB //2026-11-30 @Atendee #Project Task description',
-        '- [x] @Slava done thing',
+        '- [x] @Sloan done thing',
         'Plain line #note',
-        '- [ ] second @Slava task',
+        '- [ ] second @Sloan task',
     ]
     const itagTaskText = '+AB //2026-11-30 @Atendee #Project Task description'
     const itagBody = itagLines.join('\n')
@@ -9353,7 +9353,7 @@ async function main() {
         state.notes[itagNoteID].body = vanished
         state.notes[itagNoteID].user_updated_time = 333
         const puts = state.notePuts.length
-        assert.deepStrictEqual(await tick(itagNoteID, 4, true, 'second @Slava task'), { ok: false, reason: 'line-changed' })
+        assert.deepStrictEqual(await tick(itagNoteID, 4, true, 'second @Sloan task'), { ok: false, reason: 'line-changed' })
         assert.strictEqual(state.notePuts.length, puts, 'a line that cannot be found changes nothing')
         assert.strictEqual(state.inlineIndexHandle.inlineIndex().stampOf(itagNoteID), 333, 'the note is re-read into the index')
         assert.deepStrictEqual(state.inlineIndexHandle.inlineIndex().linesOf(itagNoteID).map(each => each.text), ['Plain line #note'])
@@ -9728,7 +9728,7 @@ async function main() {
     // A tick writes only a line the index would keep (locateBoxLine in src/core/inlineTags.js), and one tick at a time per note. The two probe notes
     // are the review's: a task with a copy inside a fence, and the same task under two days.
     const itagFenced = ['# Note', '```', '- [ ] @a call', '```', 'x', 'y', '- [ ] @a call']
-    const itagTwins = ['## Mon', 'a', 'b', 'c', '- [ ] @Slava review', '## Tue', 'd', 'e', '- [ ] @Slava review']
+    const itagTwins = ['## Mon', 'a', 'b', 'c', '- [ ] @Sloan review', '## Tue', 'd', 'e', '- [ ] @Sloan review']
     const itagProbeRun = async (lines) => {
         const state = await runInlineTags({
             globalValues: itagDev,
@@ -9743,10 +9743,10 @@ async function main() {
         const syntax = InlineTags.compile({})
         assert.strictEqual(InlineTags.locateBoxLine(itagFenced.join('\n'), syntax, 6, '@a call'), 6, 'line n itself')
         assert.strictEqual(InlineTags.locateBoxLine(itagFenced.slice(0, 6).join('\n'), syntax, 6, '@a call'), -1, 'never the copy inside the fence')
-        assert.strictEqual(InlineTags.locateBoxLine(itagTwins.join('\n'), syntax, 4, '@Slava review'), 4, 'exact n wins over a twin')
-        assert.strictEqual(InlineTags.locateBoxLine(itagTwins.slice(2).join('\n'), syntax, 4, '@Slava review'), -1, 'two alike and neither at n: nothing')
-        assert.strictEqual(InlineTags.locateBoxLine(['new', ...itagTwins.slice(0, 5)].join('\n'), syntax, 4, '@Slava review'), 5, 'the one moved line is found')
-        assert.strictEqual(InlineTags.locateBoxLine('- @Slava review', syntax, 0, '@Slava review'), -1, 'a line without a box is not a candidate')
+        assert.strictEqual(InlineTags.locateBoxLine(itagTwins.join('\n'), syntax, 4, '@Sloan review'), 4, 'exact n wins over a twin')
+        assert.strictEqual(InlineTags.locateBoxLine(itagTwins.slice(2).join('\n'), syntax, 4, '@Sloan review'), -1, 'two alike and neither at n: nothing')
+        assert.strictEqual(InlineTags.locateBoxLine(['new', ...itagTwins.slice(0, 5)].join('\n'), syntax, 4, '@Sloan review'), 5, 'the one moved line is found')
+        assert.strictEqual(InlineTags.locateBoxLine('- @Sloan review', syntax, 0, '@Sloan review'), -1, 'a line without a box is not a candidate')
     }))
 
     await test('inline tags in notes: the data route never ticks the fenced copy or a twin - it writes nothing and answers line-changed', () => itagRealTimers(async () => {
@@ -9764,7 +9764,7 @@ async function main() {
         assert.strictEqual(twins.notePuts.length, 0)
         // The refusal re-read the note into the index, which no longer holds a line at 4: the text is given from here on.
         twins.notes[itagNoteID].body = itagTwins.join('\n')
-        assert.strictEqual((await tickTwins(itagNoteID, 4, true, '@Slava review')).written, true)
+        assert.strictEqual((await tickTwins(itagNoteID, 4, true, '@Sloan review')).written, true)
         assert.deepStrictEqual(characterDiff(itagTwins.join('\n'), twins.notePuts[0].body), [[itagTwins.slice(0, 4).join('\n').length + 1 + 3, ' ', 'x']], 'exact n: Monday\'s')
     }))
 
@@ -9774,10 +9774,10 @@ async function main() {
         const set = mounted.commands.cockpitSetLineBox
         assert.deepStrictEqual(await set({ noteId: itagNoteID, line: 6, text: '@a call', checked: true, requestId: 'f' }), { ok: false, reason: 'line-changed' })
         view.text = itagTwins.slice(2).join('\n')
-        assert.deepStrictEqual(await set({ noteId: itagNoteID, line: 4, text: '@Slava review', checked: true, requestId: 't' }), { ok: false, reason: 'line-changed' })
+        assert.deepStrictEqual(await set({ noteId: itagNoteID, line: 4, text: '@Sloan review', checked: true, requestId: 't' }), { ok: false, reason: 'line-changed' })
         assert.ok(!view.dispatched.some(spec => spec.changes), 'nothing is written into the editor')
         view.text = itagTwins.join('\n')
-        assert.deepStrictEqual(await set({ noteId: itagNoteID, line: 4, text: '@Slava review', checked: true, requestId: 'e' }), { ok: true })
+        assert.deepStrictEqual(await set({ noteId: itagNoteID, line: 4, text: '@Sloan review', checked: true, requestId: 'e' }), { ok: true })
         assert.strictEqual(view.dispatched.filter(spec => spec.changes)[0].changes.from, itagTwins.slice(0, 4).join('\n').length + 1 + 3, 'exact n: Monday\'s')
         // The jump stays lenient: with no kept line to go by, the nearest line that reads the same still gets the cursor.
         view.text = itagFenced.slice(0, 6).join('\n')
@@ -9819,7 +9819,7 @@ async function main() {
         assert.strictEqual(state.notePuts.length, 1, 'one write')
         assert.strictEqual(state.notePuts[0].body, 'Synced in\n' + itagBody.replace('- [ ] +AB', '- [x] +AB'), 'the newer text plus the box')
         moves = 2
-        assert.deepStrictEqual(await tick(itagNoteID, 5, true, 'second @Slava task'), { ok: false, reason: 'failed' }, 'moved twice: it gives up')
+        assert.deepStrictEqual(await tick(itagNoteID, 5, true, 'second @Sloan task'), { ok: false, reason: 'failed' }, 'moved twice: it gives up')
         assert.strictEqual(state.notePuts.length, 1, 'and writes nothing over the newer text')
         state.onNoteGet = null
     }))
@@ -9858,11 +9858,11 @@ async function main() {
         assert.strictEqual(at(itagStandup, 1, '@S standup', Object.assign({ rank: 0 }, itagStandupDrawn)), 1)
         assert.strictEqual(at(itagStandupMonGone, 1, '@S standup', Object.assign({ rank: 0 }, itagStandupDrawn)), -1, '(a) Monday\'s gone: Tuesday\'s is not ticked for it')
         assert.strictEqual(at(itagStandupTueWed, 4, '@S standup', Object.assign({ rank: 1 }, itagStandupDrawn)), -1, '(b) [Mon, Tue] became [Tue, Wed]: not Wednesday\'s')
-        assert.strictEqual(at(itagTwinsMoved, 8, '@Slava review', { rank: 1, count: 2, lines: [4, 8] }), -1, 'twins shifted together: refused')
-        assert.strictEqual(at(itagTwins, 8, '@Slava review', { rank: 1, count: 2 }), -1, 'twins without the drawn lines: refused')
-        assert.strictEqual(at(itagTwins, 8, '@Slava review', { rank: 1, count: 2, lines: [4, '8'] }), -1, 'or with malformed ones')
-        assert.strictEqual(at([...itagTwins, '- [ ] @Slava review'], 8, '@Slava review', { rank: 1, count: 2, lines: [4, 8] }), -1, 'a new twin: refused')
-        assert.strictEqual(at(itagTwinsMoved, 8, '@Slava review'), 8, 'without a twin, the old rule: line n wins')
+        assert.strictEqual(at(itagTwinsMoved, 8, '@Sloan review', { rank: 1, count: 2, lines: [4, 8] }), -1, 'twins shifted together: refused')
+        assert.strictEqual(at(itagTwins, 8, '@Sloan review', { rank: 1, count: 2 }), -1, 'twins without the drawn lines: refused')
+        assert.strictEqual(at(itagTwins, 8, '@Sloan review', { rank: 1, count: 2, lines: [4, '8'] }), -1, 'or with malformed ones')
+        assert.strictEqual(at([...itagTwins, '- [ ] @Sloan review'], 8, '@Sloan review', { rank: 1, count: 2, lines: [4, 8] }), -1, 'a new twin: refused')
+        assert.strictEqual(at(itagTwinsMoved, 8, '@Sloan review'), 8, 'without a twin, the old rule: line n wins')
     }))
 
     await test('inline tags in notes: the data route ticks the line the list drew - the caller\'s text over the index, twins that moved refused', () => itagRealTimers(async () => {
@@ -11405,7 +11405,7 @@ async function main() {
             ilLine(2, 'plain today', { dates: ['2026-11-30'] }),
             ilLine(3, 'plain future', { dates: ['2026-12-05'] }),
             ilLine(4, 'two days', { box: 0, dates: ['2026-12-01', '2026-11-29'] }),
-            ilLine(5, 'no date', { box: 0, tags: ['@slava'] }),
+            ilLine(5, 'no date', { box: 0, tags: ['@sloan'] }),
         ]
         const today = '2026-11-30'
         assert.deepStrictEqual(InlineLines.occurrencesOf(lines, null), [], 'no view: nothing')
@@ -11478,8 +11478,8 @@ async function main() {
     const ilTM = ilDay(1)
     const ilNoon = (() => { const d = new Date(); d.setHours(12, 0, 0, 0); return d.getTime() })()
     const ilItems = () => [
-        isItem(21, 'Report', 1, [`- [ ] //${ilY} @Slava overdue task`, `- [ ] //${ilToday} @Slava today task`, `- [x] //${ilToday} done today`, `//${ilY} past plain line`, '@Slava undated line'].join('\n'), { todo_due: ilNoon }),
-        isItem(22, 'Meeting', 0, [`- [ ] //${ilTM} @Bob prepare`, `- [ ] //${ilToday} @Slava zeta call`, `- [ ] //${ilToday} @Slava alpha call`].join('\n'), { user_updated_time: 9000 }),
+        isItem(21, 'Report', 1, [`- [ ] //${ilY} @Sloan overdue task`, `- [ ] //${ilToday} @Sloan today task`, `- [x] //${ilToday} done today`, `//${ilY} past plain line`, '@Sloan undated line'].join('\n'), { todo_due: ilNoon }),
+        isItem(22, 'Meeting', 0, [`- [ ] //${ilTM} @Bob prepare`, `- [ ] //${ilToday} @Sloan zeta call`, `- [ ] //${ilToday} @Sloan alpha call`].join('\n'), { user_updated_time: 9000 }),
         isItem(23, 'Later', 1, `- [ ] //${ilToday} +AB moved here`, { todo_due: ilNoon + 5 * 86400000 }),
         isItem(24, 'Plain', 0, 'nothing here'),
     ]
@@ -11535,12 +11535,12 @@ async function main() {
         await ilPress(state)
         if (!ilStable()) return
         const groups = ilGroups(state)
-        assert.deepStrictEqual(groups['Overdue'].map(row => [row.kind, ilTitle(row), row.lines]), [['todo-carrier', 'Report', ['@Slava overdue task']]],
+        assert.deepStrictEqual(groups['Overdue'].map(row => [row.kind, ilTitle(row), row.lines]), [['todo-carrier', 'Report', ['@Sloan overdue task']]],
             'Overdue: the to-do\'s carrier, with the open line of yesterday; the line without a box is not there')
         const today = groups['Today'].map(row => [row.kind, ilTitle(row), row.lines])
-        assert.deepStrictEqual(today.find(row => row[1] === 'Report'), ['todo', 'Report', ilSorted(`//${ilToday} @Slava today task`, `//${ilToday} done today`)],
+        assert.deepStrictEqual(today.find(row => row[1] === 'Report'), ['todo', 'Report', ilSorted(`//${ilToday} @Sloan today task`, `//${ilToday} done today`)],
             'Today: the to-do\'s own row hosts its two lines of today, sorted')
-        assert.deepStrictEqual(today.find(row => row[1] === 'Meeting'), ['carrier', 'Meeting', ['@Slava alpha call', '@Slava zeta call']], 'the note on today, alphabetically')
+        assert.deepStrictEqual(today.find(row => row[1] === 'Meeting'), ['carrier', 'Meeting', ['@Sloan alpha call', '@Sloan zeta call']], 'the note on today, alphabetically')
         assert.deepStrictEqual(today.find(row => row[1] === 'Later'), ['todo-carrier', 'Later', ['+AB moved here']], 'a to-do due later, carried to today for its line')
         assert.deepStrictEqual(groups['Tomorrow'].filter(row => row.title === 'Meeting').map(row => [row.kind, row.lines]), [['carrier', ['@Bob prepare']]], 'and the same note on tomorrow')
         assert.ok(!ilList(state).includes('past plain line') && !ilList(state).includes('undated line'), 'no past line without a box, no undated line')
@@ -11552,18 +11552,18 @@ async function main() {
         assert.strictEqual(ilList(state), quiet, 'released again: the very list it was')
     })
 
-    await test('inline tag lines (filter): @slava draws the matching lines under their rows and nothing else, with the button released; the button plays no part', async () => {
+    await test('inline tag lines (filter): @sloan draws the matching lines under their rows and nothing else, with the button released; the button plays no part', async () => {
         const state = await ilRun()
-        await state.panelMessageHandler(['searchFilterChanged', '@slava'])
+        await state.panelMessageHandler(['searchFilterChanged', '@sloan'])
         if (!ilStable()) return
         const groups = ilGroups(state)
         const all = Object.values(groups).flat()
         assert.deepStrictEqual([...new Set(all.map(row => ilTitle(row)))].sort(), ['Meeting', 'Report'], 'only the items with a matching line')
         assert.ok(all.every(row => row.lines.length > 0), 'every row drawn hosts a line (an ordinary row that hosts none is not drawn)')
-        assert.deepStrictEqual(groups['Overdue'].map(row => [row.kind, row.lines]), [['todo-carrier', ['@Slava overdue task']]])
+        assert.deepStrictEqual(groups['Overdue'].map(row => [row.kind, row.lines]), [['todo-carrier', ['@Sloan overdue task']]])
         assert.deepStrictEqual(groups['Today'].map(row => [row.kind, ilTitle(row), row.lines]), [
-            ['todo', 'Report', ilSorted(`//${ilToday} @Slava today task`, '@Slava undated line')],
-            ['carrier', 'Meeting', ['@Slava alpha call', '@Slava zeta call']],
+            ['todo', 'Report', ilSorted(`//${ilToday} @Sloan today task`, '@Sloan undated line')],
+            ['carrier', 'Meeting', ['@Sloan alpha call', '@Sloan zeta call']],
         ], 'the undated line under the to-do\'s row; the note where its lines are')
         assert.ok(!groups['Notes'] && !groups['Tomorrow'], 'no Notes section: the note\'s lines are all on a day; no Bob')
         const typed = ilList(state)
@@ -11820,7 +11820,7 @@ async function main() {
         const before = state.notes[isId(22)].body
         await ilTick(state, isId(22), 2, true)
         assert.strictEqual(state.notePuts.length, 1, 'one write')
-        assert.strictEqual(state.notePuts[0].body, before.replace(`- [ ] //${ilToday} @Slava alpha`, `- [x] //${ilToday} @Slava alpha`), 'exactly that box')
+        assert.strictEqual(state.notePuts[0].body, before.replace(`- [ ] //${ilToday} @Sloan alpha`, `- [x] //${ilToday} @Sloan alpha`), 'exactly that box')
         assert.ok(/<div class="inline-line -done" data-line="2"[^>]*>\s*<input type="checkbox" class="inline-line-box" checked/.test(ilList(state)), 'drawn ticked after the repaint')
         const zeta = ilDrawn(state, isId(22), 1)
         state.notes[isId(22)].body = 'all rewritten'
@@ -11862,7 +11862,7 @@ async function main() {
         await Promise.all([state.panelMessageHandler(['inlineLineChecked', isId(22), 1, true, ...first]), state.panelMessageHandler(['inlineLineChecked', isId(22), 2, true, ...second])])
         assert.deepStrictEqual(order.filter((step, k) => k === 0 || step !== 'read' || order[k - 1] !== 'read'), order, 'never two reads in a row')
         assert.deepStrictEqual(order.slice(0, 4), ['read', 'write', 'read', 'write'], 'read, write, read, write')
-        assert.ok(state.notes[isId(22)].body.includes('- [x] //' + ilToday + ' @Slava zeta') && state.notes[isId(22)].body.includes('- [x] //' + ilToday + ' @Slava alpha'), 'both boxes in the note')
+        assert.ok(state.notes[isId(22)].body.includes('- [x] //' + ilToday + ' @Sloan zeta') && state.notes[isId(22)].body.includes('- [x] //' + ilToday + ' @Sloan alpha'), 'both boxes in the note')
     })
 
     // -- the webview passes the new elements by ---------------------------------------------------------------------------------------------------
@@ -12146,7 +12146,7 @@ async function main() {
         const state = await ilRun({ showInlineLines: true }, null, ilMobile)
         const drawn = ilDrawn(state, isId(22), 2)
         const before = state.notes[isId(22)].body
-        const ticked = before.replace(`- [ ] //${ilToday} @Slava alpha`, `- [x] //${ilToday} @Slava alpha`)
+        const ticked = before.replace(`- [ ] //${ilToday} @Sloan alpha`, `- [x] //${ilToday} @Sloan alpha`)
         // While the write is out, the note is read again (the feed) and its fresh body has the box ticked - then the write fails.
         state.onDataPut = async () => {
             state.notes[isId(22)].body = before
@@ -12508,7 +12508,7 @@ async function main() {
     })
 
     await test('inline tags (query): off, or nothing owned, leaves the typed text byte for byte; each owned term is taken out and the rest kept', () => {
-        for (const typed of ['@slava', '  @x  from:today ', '', 'tag:"a b"', '-@x box:0']){
+        for (const typed of ['@sloan', '  @x  from:today ', '', 'tag:"a b"', '-@x box:0']){
             const off = InlineTags.parseQuery(typed, itSyntax, false, itToday)
             assert.ok(off.rest === typed && off.filter === null, `off: ${JSON.stringify(typed)}`)
         }
@@ -12516,7 +12516,7 @@ async function main() {
             const plain = itQuery(typed)
             assert.ok(plain.rest === typed && plain.filter === null, `nothing owned: ${JSON.stringify(typed)}`)
         }
-        assert.deepStrictEqual(itQuery('@Slava'), { rest: '', filter: { tags: [{ key: '@slava', neg: false }], from: null, to: null, box: -1, any: false } },
+        assert.deepStrictEqual(itQuery('@Sloan'), { rest: '', filter: { tags: [{ key: '@sloan', neg: false }], from: null, to: null, box: -1, any: false } },
             'a term alone: nothing left for Joplin, the key lowercased')
         assert.deepStrictEqual(itQuery('-@x milk  tag:y'), { rest: 'milk tag:y', filter: { tags: [{ key: '@x', neg: true }], from: null, to: null, box: -1, any: false } },
             'a negated term; the rest joined by one space')
@@ -12561,12 +12561,12 @@ async function main() {
         assert.notStrictEqual(key('@a'), key('-@a'))
         assert.notStrictEqual(key('@a box:0'), key('@a box:1'))
         assert.notStrictEqual(key('@a @b'), key('any:1 @a @b'))
-        const line = itLines('- [ ] @Slava +AB //2026-11-30 #Proj/Sub task')[0]
+        const line = itLines('- [ ] @Sloan +AB //2026-11-30 #Proj/Sub task')[0]
         const table = [
-            ['@slava', true], ['@Slava +ab', true], ['@slava @bob', false], ['any:1 @slava @bob', true], ['any:1 @bob @carol', false],
-            ['-@slava', false], ['-@bob', true], ['@slava -+ab', false], ['#proj', true], ['#pro', false], ['#proj/sub', true], ['#proj/sub/deep', false],
+            ['@sloan', true], ['@Sloan +ab', true], ['@sloan @bob', false], ['any:1 @sloan @bob', true], ['any:1 @bob @carol', false],
+            ['-@sloan', false], ['-@bob', true], ['@sloan -+ab', false], ['#proj', true], ['#pro', false], ['#proj/sub', true], ['#proj/sub/deep', false],
             ['//2026-11-30', true], ['from:2026-11-30', true], ['to:2026-11-30', true], ['from:2026-12-01', false], ['to:2026-11-29', false],
-            ['from:2026-11-01 to:2026-12-31', true], ['box:0', true], ['box:1', false], ['@SLAVA box:0 from:today', true], ['-#proj', false],
+            ['from:2026-11-01 to:2026-12-31', true], ['box:0', true], ['box:1', false], ['@SLOAN box:0 from:today', true], ['-#proj', false],
         ]
         for (const [typed, expected] of table) assert.strictEqual(InlineTags.matchLine(line, itQuery(typed).filter, itToday), expected, typed)
         const undated = itLines('@x no date, no box')[0]
@@ -12584,18 +12584,18 @@ async function main() {
         index.set('n1', 10, [])
         assert.deepStrictEqual([index.generation, index.stampOf('n1'), index.linesOf('n1'), index.idsWithLines()], [start, 10, [], []],
             'read, nothing found: recorded, and no line changed')
-        const body = '- [ ] #Proj/Sub @Slava\n#proj/other @slava +AB\n- [x] @Bob //2026-11-30'
+        const body = '- [ ] #Proj/Sub @Sloan\n#proj/other @sloan +AB\n- [x] @Bob //2026-11-30'
         index.set('n1', 11, itLines(body))
         assert.deepStrictEqual([index.generation, index.idsWithLines()], [start + 1, ['n1']])
         index.set('n1', 12, itLines(body))
         assert.deepStrictEqual([index.generation, index.stampOf('n1')], [start + 1, 12], 'the same lines again: the stamp moves, the generation does not')
-        index.set('n2', 5, itLines('#PROJ/x @slava'))
+        index.set('n2', 5, itLines('#PROJ/x @sloan'))
         assert.strictEqual(index.generation, start + 2)
         assert.deepStrictEqual(index.names('hash'), [
             { key: '#proj', label: '#Proj', count: 3 }, { key: '#proj/other', label: '#proj/other', count: 1 },
             { key: '#proj/sub', label: '#Proj/Sub', count: 1 }, { key: '#proj/x', label: '#PROJ/x', count: 1 },
         ], 'parents counted once per line, the label as first met')
-        assert.deepStrictEqual(index.names('at'), [{ key: '@bob', label: '@Bob', count: 1 }, { key: '@slava', label: '@Slava', count: 3 }])
+        assert.deepStrictEqual(index.names('at'), [{ key: '@bob', label: '@Bob', count: 1 }, { key: '@sloan', label: '@Sloan', count: 3 }])
         assert.deepStrictEqual(index.names('slash'), [{ key: '//2026-11-30', label: '//2026-11-30', count: 1 }], 'a date is not split into parents')
         assert.strictEqual(index.names().length, 8, 'every kind without a kind: four hash, two at, one plus, one slash')
         const nested = InlineTags.createIndex()
@@ -12621,7 +12621,7 @@ async function main() {
 
     await test('inline tags (index): snapshot is plain JSON that restore takes back whole, and a malformed snapshot is refused without a throw or a change', () => {
         const index = InlineTags.createIndex()
-        index.set('n1', 11, itLines('- [ ] #Proj/Sub @Slava\n- [x] @Bob //2026-11-30 `#code`'))
+        index.set('n1', 11, itLines('- [ ] #Proj/Sub @Sloan\n- [x] @Bob //2026-11-30 `#code`'))
         index.set('n2', 7, [])
         index.set('n3', null, itLines('> 1. [ ] +AB'))
         const snapshot = index.snapshot()
@@ -12989,7 +12989,7 @@ async function main() {
         ]) {
             assert.strictEqual(SettingsNote.displayID(id), DisplayID.displayID(id), `displayID("${id}") must mean the same in both copies`)
         }
-        for (const text of ['Lab / Joplin (fdfd6c06)', 'Archive (A1B2C3D4)', 'Budget (deadbeef) (c0ffee11)', 'Archive', 'Archive (v2)',
+        for (const text of ['Work / Projects (5e7a0b3c)', 'Archive (A1B2C3D4)', 'Budget (deadbeef) (c0ffee11)', 'Archive', 'Archive (v2)',
             'Archive (abcd)', '(deadbeef)', '', 'Archive(deadbeef)']) {
             assert.deepStrictEqual(SettingsNote.splitDisplayID(text), DisplayID.splitDisplayID(text),
                 `splitDisplayID("${text}") must mean the same in both copies`)
@@ -18684,11 +18684,11 @@ async function main() {
     // Ten notes, three with tagged lines, and two to-dos the panel draws (so their rings are read by the first paint); the profile hides notes, so
     // the rings never read a plain note's body and the index has to.
     const ixNotes = () => [
-        ixNote(1, '- [ ] @slava +ab //2026-11-30 call\nplain line'),
+        ixNote(1, '- [ ] @sloan +ab //2026-11-30 call\nplain line'),
         ixNote(2, 'nothing tagged here'),
         ixNote(3, '#project/sub note\n```\n#notatag\n```'),
         ixNote(4, ''), ixNote(5, 'text'), ixNote(6, 'text'), ixNote(7, 'text'), ixNote(8, 'text'),
-        ixNote(9, '- [x] done @slava', { is_todo: 1, todo_due: Date.now() + 3600000, title: 'Todo nine' }),
+        ixNote(9, '- [x] done @sloan', { is_todo: 1, todo_due: Date.now() + 3600000, title: 'Todo nine' }),
         ixNote(10, '- [ ] open', { is_todo: 1, todo_due: Date.now() + 7200000, title: 'Todo ten' }),
     ]
     const ixProfile = (extra) => JSON.stringify({ nextID: 2, profiles: [{ ...baseProfile, id: 1, name: 'Inline', ...(extra || {}) }] })
@@ -18735,13 +18735,13 @@ async function main() {
         await storeTick(state)
         assert.deepStrictEqual(state.gets.filter(isAnyBodyRead).map(g => g.path[1]).sort(), [storeId(9), storeId(10)], 'the render reads the two to-dos\' rings')
         assert.ok(state.gets.filter(isAnyBodyRead).every(isInlineBodyRead), 'a ring read asks whether the body is encrypted while inline tags are on')
-        assert.deepStrictEqual(ixLines(index, 9), ['@slava'], 'and its body went to the index too')
+        assert.deepStrictEqual(ixLines(index, 9), ['@sloan'], 'and its body went to the index too')
         assert.strictEqual(index.inlineIndexPending(), 8, 'eight candidates left for the pass')
         await firePending(state, IX_PASS_DELAY)
         await state.withTimers(() => index.whenIdle())
         const all = state.gets.filter(isAnyBodyRead).map(g => g.path[1])
         assert.deepStrictEqual(all.slice().sort(), ixNotes().map(note => note.id).sort(), 'every note\'s body read exactly once, ring and index together')
-        assert.deepStrictEqual([ixLines(index, 1), ixLines(index, 3), ixLines(index, 2)], [['@slava +ab //2026-11-30'], ['#project/sub'], []],
+        assert.deepStrictEqual([ixLines(index, 1), ixLines(index, 3), ixLines(index, 2)], [['@sloan +ab //2026-11-30'], ['#project/sub'], []],
             'the tagged lines kept, the fenced one skipped')
         assert.strictEqual(index.inlineIndexPending(), 0, 'nothing pending after the pass')
         assert.strictEqual(index.stats().passes, 1)
@@ -18960,7 +18960,7 @@ async function main() {
         assert.deepStrictEqual(Object.keys(saved), ['format', 'pluginVersion', 'clientId', 'syntaxKey', 'notes'])
         assert.deepStrictEqual([saved.format, saved.pluginVersion, saved.clientId, saved.syntaxKey], [1, ixPluginVersion, 'harness-client-id', index.inlineSyntax().key])
         assert.strictEqual(saved.notes.length, 10, 'every note read, tagged or not')
-        assert.deepStrictEqual(saved.notes.find(entry => entry[0] === storeId(1)), [storeId(1), 1001, [[0, '@slava +ab //2026-11-30 call', ['@slava', '+ab', '//2026-11-30'], 0]]],
+        assert.deepStrictEqual(saved.notes.find(entry => entry[0] === storeId(1)), [storeId(1), 1001, [[0, '@sloan +ab //2026-11-30 call', ['@sloan', '+ab', '//2026-11-30'], 0]]],
             'an entry is the index\'s snapshot: id, stamp, and each line as [n, text, labels, box]')
         // A change between passes: read at once, saved through the 5 s debounce (the store's own save shares the delay, and is fired with it).
         first.notes[storeId(4)].body = '@later'
@@ -18983,7 +18983,7 @@ async function main() {
         const again = ixHandle()
         assert.ok(second.noteStore.isReady(), 'precondition: the store restored')
         assert.deepStrictEqual(again.stats().restore, { restored: true, reason: null, notes: 10, kept: 8 }, 'restored, the changed and the deleted entry dropped against the store')
-        assert.deepStrictEqual([ixLines(again, 1), ixLines(again, 4)], [['@slava +ab //2026-11-30'], ['@later']], 'lines there before any read')
+        assert.deepStrictEqual([ixLines(again, 1), ixLines(again, 4)], [['@sloan +ab //2026-11-30'], ['@later']], 'lines there before any read')
         await firePending(second, IX_PASS_DELAY)
         await second.withTimers(() => again.whenIdle())
         const reads = second.gets.filter(isInlineBodyRead).map(g => g.path[1])
@@ -19038,7 +19038,7 @@ async function main() {
         await firePending(state, IX_STORE_WAIT)
         await state.withTimers(() => index.whenIdle())
         assert.strictEqual(index.stats().walks, 1)
-        assert.deepStrictEqual(ixLines(index, 1), ['@slava +ab //2026-11-30'])
+        assert.deepStrictEqual(ixLines(index, 1), ['@sloan +ab //2026-11-30'])
         assert.strictEqual(state.gets.filter(isAnyBodyRead).length, 10, 'every body once')
         state.notes[storeId(5)].body = '@synced'
         state.notes[storeId(5)].user_updated_time = 8000

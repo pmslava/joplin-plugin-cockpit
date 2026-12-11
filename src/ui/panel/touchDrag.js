@@ -73,7 +73,7 @@
      * and arms the drag silently behind it; what the finger does NEXT says which of the two the press meant. Up or down LIFTS the row into the drag.   *
      * Sideways throws the arming away - on Android that stroke is Joplin's own side-menu swipe, and the panel has no business deciding it.             *
      *                                                                                                                                                  *
-     * THE THRESHOLD IS NOT THE PRESS'S SLOP, and the third Pixel round is why. The travel is measured from the FIRE point - where the finger was when  *
+     * THE THRESHOLD IS NOT THE PRESS'S SLOP, and the third device round is why. The travel is measured from the FIRE point - where the finger was when  *
      * the menu opened - and the threshold has to be BIGGER than the 10px the press survived on, or the two gates are the same number from the same     *
      * origin and an armed gesture is born one pixel from its own lift: the smallest drift after the menu appears lifts the row and closes the menu in  *
      * the frame after it opened ("the context menu doesn't appear at all on the long press", "it is moving a little straight away"). The caller passes  *
