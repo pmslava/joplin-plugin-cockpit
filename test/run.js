@@ -7751,9 +7751,12 @@ async function main() {
         const constant = /export const gestureTraceAvailable(?:: boolean)? = (true|false)/.exec(settingsSource)
         assert.ok(constant, 'the constant must be a single exported literal, so flipping it is a one-word edit')
         assert.strictEqual(constant[1], 'false', 'and it ships false')
-        const mobileDoc = fs.readFileSync(path.join(__dirname, '..', 'docs', 'MOBILE.md'), 'utf8')
-        assert.ok(mobileDoc.includes('gestureTraceAvailable'),
-            'the dev-build recipe in docs/MOBILE.md must name the constant, or the next device round flips the wrong word')
+        // docs/MOBILE.md is a local working note, not published (2.12.1), so it is checked only where it exists.
+        const mobileDocPath = path.join(__dirname, '..', 'docs', 'MOBILE.md')
+        if (fs.existsSync(mobileDocPath)) {
+            assert.ok(fs.readFileSync(mobileDocPath, 'utf8').includes('gestureTraceAvailable'),
+                'the dev-build recipe in docs/MOBILE.md must name the constant, or the next device round flips the wrong word')
+        }
     })
 
     await test('mobile long press: the press-inside flag covers the whole HOLD, not just a tap (1.9.9 device fix)', () => {
